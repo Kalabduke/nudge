@@ -3,9 +3,13 @@ import { Hono } from 'hono'
 import { cleanReminders, deviceStatus, lastTick, publicKey, runTick, saveDevice, takeDue } from './push'
 import { readShare, saveShare } from './shares'
 import {
+  claimTelegramChallenge,
+  completeTelegramChallenge,
   createSession,
   deleteSession,
   ensureSchema,
+  isTelegramChallengePending,
+  startTelegramChallenge,
   upsertUser,
   userForToken,
   verifyGoogle,
@@ -77,6 +81,152 @@ app.get('/api/config', (c) => {
     200,
     { 'cache-control': 'public, max-age=300' },
   )
+})
+
+const TELEGRAM_RELAY_ORIGIN = 'https://tasky-ovgbgk.freebuff.site'
+
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
+}
+
+function telegramLoginHtml(bot: string | null, state: string, pending: boolean): string {
+  const safeStateJson = JSON.stringify(state).replace(/</g, '\\u003c')
+  const body = !bot
+    ? '<p class="note err">Telegram sign-in is not set up on this site.</p>'
+    : !pending
+      ? '<p class="note err">This sign-in link has expired or was already used. Start again from Nudge.</p>'
+      : `<p class="note" id="msg">Tap below to sign in to Nudge with Telegram.</p>
+         <div class="widget">
+           <script async src="https://telegram.org/js/telegram-widget.js?22"
+             data-telegram-login="${escapeHtml(bot)}"
+             data-size="large"
+             data-radius="12"
+             data-userpic="false"
+             data-request-access="write"
+             data-onauth="onNudgeTelegram(user)"></script>
+         </div>
+         <script>
+           var STATE = ${safeStateJson};
+           function onNudgeTelegram(user) {
+             var msg = document.getElementById('msg');
+             msg.className = 'note';
+             msg.textContent = 'Finishing sign-in...';
+             fetch('/api/auth/telegram/complete', {
+               method: 'POST',
+               headers: { 'content-type': 'application/json' },
+               body: JSON.stringify(Object.assign({ state: STATE }, user))
+             }).then(function(r) {
+               return r.json().then(function(b) { return { ok: r.ok, body: b }; });
+             }).then(function(res) {
+               if (!res.ok) throw new Error((res.body && res.body.error) || 'Could not sign in.');
+               msg.className = 'note ok';
+               msg.textContent = 'Signed in! Return to Nudge — you can close this tab.';
+               var w = document.querySelector('.widget');
+               if (w) w.style.display = 'none';
+             }).catch(function(err) {
+               msg.className = 'note err';
+               msg.textContent = err && err.message ? err.message : 'Could not sign in.';
+             });
+           }
+         </script>`
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Sign in to Nudge</title>
+<style>
+  body { margin:0; min-height:100vh; display:grid; place-items:center; background:#f2f6f9; color:#1c1d21; font:15px/1.5 system-ui,-apple-system,sans-serif; padding:24px; }
+  main { width:100%; max-width:380px; background:#fff; border:1px solid #e4e8ee; border-radius:20px; padding:28px 24px; box-shadow:0 16px 40px rgba(15,23,42,.08); text-align:center; }
+  h1 { margin:0 0 8px; font-size:20px; }
+  .note { margin:0 0 20px; color:#5a6270; font-size:14px; }
+  .note.ok { color:#15803d; font-weight:600; margin-bottom:0; }
+  .note.err { color:#b91c1c; margin-bottom:0; }
+  .widget { display:flex; justify-content:center; min-height:42px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Nudge</h1>
+  ${body}
+</main>
+</body>
+</html>`
+}
+
+app.post('/api/auth/telegram/start', async (c) => {
+  const bot = c.env.TELEGRAM_BOT_USERNAME?.replace(/^@/, '')
+  if (!c.env.TELEGRAM_BOT_TOKEN || !bot) return badRequest(c, 'Telegram sign-in is not set up.', 503)
+  try {
+    await ensureSchema(c.env.DB)
+    const { state, claimSecret, expiresAt } = await startTelegramChallenge(c.env.DB)
+    return c.json(
+      {
+        state,
+        claimSecret,
+        expiresAt,
+        loginUrl: `${TELEGRAM_RELAY_ORIGIN}/api/auth/telegram/login?state=${state}`,
+      },
+      200,
+      PRIVATE,
+    )
+  } catch {
+    return badRequest(c, 'Could not start Telegram sign-in.', 500)
+  }
+})
+
+app.get('/api/auth/telegram/login', async (c) => {
+  const bot = c.env.TELEGRAM_BOT_USERNAME?.replace(/^@/, '') ?? null
+  const state = c.req.query('state') ?? ''
+  let pending = false
+  if (c.env.TELEGRAM_BOT_TOKEN && bot && state) {
+    try {
+      await ensureSchema(c.env.DB)
+      pending = await isTelegramChallengePending(c.env.DB, state)
+    } catch {
+      pending = false
+    }
+  }
+  return c.html(telegramLoginHtml(c.env.TELEGRAM_BOT_TOKEN ? bot : null, state, pending), 200, PRIVATE)
+})
+
+app.post('/api/auth/telegram/complete', async (c) => {
+  if (!c.env.TELEGRAM_BOT_TOKEN) return badRequest(c, 'Telegram sign-in is not set up.', 503)
+  let body: Record<string, unknown>
+  try {
+    body = await c.req.json()
+  } catch {
+    return badRequest(c, 'Bad request.')
+  }
+  const state = typeof body.state === 'string' ? body.state : ''
+  const data = { ...body }
+  delete data.state
+  try {
+    await ensureSchema(c.env.DB)
+    await completeTelegramChallenge(c.env.DB, state, data, c.env.TELEGRAM_BOT_TOKEN)
+    return c.json({ ok: true }, 200, PRIVATE)
+  } catch (error) {
+    return badRequest(c, error instanceof Error ? error.message : 'Could not sign in.', 401)
+  }
+})
+
+app.post('/api/auth/telegram/claim', async (c) => {
+  let body: { state?: unknown; claimSecret?: unknown }
+  try {
+    body = (await c.req.json()) as typeof body
+  } catch {
+    return badRequest(c, 'Bad request.')
+  }
+  const state = typeof body.state === 'string' ? body.state : ''
+  const claimSecret = typeof body.claimSecret === 'string' ? body.claimSecret : ''
+  try {
+    await ensureSchema(c.env.DB)
+    const result = await claimTelegramChallenge(c.env.DB, state, claimSecret)
+    if (result === 'pending') return c.json({ status: 'pending' }, 200, PRIVATE)
+    return c.json({ status: 'ok', token: result.token, user: result.user }, 200, PRIVATE)
+  } catch (error) {
+    return badRequest(c, error instanceof Error ? error.message : 'Could not complete Telegram sign-in.', 401)
+  }
 })
 
 app.post('/api/auth/telegram', async (c) => {

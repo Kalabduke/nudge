@@ -1,8 +1,17 @@
-import { Check, LogOut, RefreshCw } from 'lucide-react'
+import { Check, ExternalLink, LogOut, RefreshCw } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '../components/Button'
-import { signInWithGoogle, signInWithTelegram, type AccountUser, type ServerConfig } from '../lib/account'
+import {
+  claimTelegramLogin,
+  isProductionOrigin,
+  signInWithGoogle,
+  signInWithTelegram,
+  startTelegramLogin,
+  type AccountUser,
+  type ServerConfig,
+  type TelegramLoginChallenge,
+} from '../lib/account'
 
 type Props = {
   user: AccountUser | null
@@ -32,8 +41,10 @@ declare global {
 export function AccountPanel({ user, config, status, onSignedIn, onSignOut, onSyncNow, syncError }: Props) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [relay, setRelay] = useState<TelegramLoginChallenge | null>(null)
   const telegramRef = useRef<HTMLDivElement>(null)
   const googleRef = useRef<HTMLDivElement>(null)
+  const inlineTelegram = isProductionOrigin()
 
   const loginTelegram = async (data: Record<string, unknown>) => {
     setBusy(true)
@@ -47,9 +58,24 @@ export function AccountPanel({ user, config, status, onSignedIn, onSignOut, onSy
     }
   }
 
-  // The Telegram widget draws its own button and calls the global by name.
+  const startRelayLogin = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const challenge = await startTelegramLogin()
+      setRelay(challenge)
+      window.open(challenge.loginUrl, '_blank', 'noopener,noreferrer')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not start Telegram sign-in.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // Telegram's widget validates location.origin against the BotFather domain, so it
+  // only renders inline on the production origin. Other origins use the browser relay.
   useEffect(() => {
-    if (user || !config?.telegramBot || !telegramRef.current) return
+    if (user || !config?.telegramBot || !inlineTelegram || !telegramRef.current) return
     const container = telegramRef.current
     container.replaceChildren()
     ;(window as Window & { onTaskyTelegram?: (data: Record<string, unknown>) => void }).onTaskyTelegram = (data) => void loginTelegram(data)
@@ -65,7 +91,47 @@ export function AccountPanel({ user, config, status, onSignedIn, onSignOut, onSy
     container.appendChild(script)
     return () => container.replaceChildren()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, config?.telegramBot])
+  }, [user, config?.telegramBot, inlineTelegram])
+
+  // Poll the browser relay challenge until the user finishes signing in or cancels.
+  useEffect(() => {
+    if (!relay || user) return
+    let stopped = false
+    let inFlight = false
+    const check = async () => {
+      if (stopped || inFlight) return
+      if (Date.now() >= relay.expiresAt) {
+        setRelay(null)
+        setError('Telegram sign-in expired. Please try again.')
+        return
+      }
+      inFlight = true
+      try {
+        const result = await claimTelegramLogin(relay.state, relay.claimSecret)
+        if (!stopped && result.status === 'ok') {
+          setRelay(null)
+          onSignedIn(result.user)
+        }
+      } catch (e) {
+        if (!stopped) {
+          setRelay(null)
+          setError(e instanceof Error ? e.message : 'Could not sign in with Telegram.')
+        }
+      } finally {
+        inFlight = false
+      }
+    }
+    const timer = window.setInterval(() => void check(), 2000)
+    const onWake = () => void check()
+    window.addEventListener('focus', onWake)
+    document.addEventListener('visibilitychange', onWake)
+    return () => {
+      stopped = true
+      window.clearInterval(timer)
+      window.removeEventListener('focus', onWake)
+      document.removeEventListener('visibilitychange', onWake)
+    }
+  }, [relay, user, onSignedIn])
 
   // Google Identity Services draws its own button too.
   useEffect(() => {
@@ -161,7 +227,28 @@ export function AccountPanel({ user, config, status, onSignedIn, onSignOut, onSy
         {config?.telegramBot && (
           <div>
             <p className="mb-1.5 text-[13px] font-semibold text-ink-2">Telegram</p>
-            <div ref={telegramRef} className="min-h-10" />
+            {inlineTelegram ? (
+              <div ref={telegramRef} className="min-h-10" />
+            ) : relay ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <a
+                  href={relay.loginUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-[12px] border border-line bg-surface px-3 text-[13.5px] font-medium text-ink hover:bg-hover"
+                >
+                  <ExternalLink size={14} /> Open Telegram sign-in
+                </a>
+                <Button size="sm" variant="ghost" onClick={() => setRelay(null)}>
+                  Cancel
+                </Button>
+                <p className="w-full text-[12.5px] text-muted">Finish signing in in your browser, then return here.</p>
+              </div>
+            ) : (
+              <Button size="sm" variant="secondary" loading={busy} onClick={() => void startRelayLogin()}>
+                <ExternalLink size={14} /> Sign in with Telegram
+              </Button>
+            )}
           </div>
         )}
         {config?.googleClientId && (

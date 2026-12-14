@@ -23,7 +23,11 @@ export type RemoteData = {
 
 const TOKEN_KEY = 'tasky:token'
 /** The packaged apps are not served by the Worker, so they call the live site. */
-const PRODUCTION_ORIGIN = 'https://tasky-ovgbgk.freebuff.site'
+export const PRODUCTION_ORIGIN = 'https://tasky-ovgbgk.freebuff.site'
+
+export function isProductionOrigin(): boolean {
+  return typeof window !== 'undefined' && window.location.origin === PRODUCTION_ORIGIN
+}
 
 function nativeApp(): boolean {
   const capacitor = (window as Window & { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor
@@ -72,7 +76,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   } catch {
     /* empty body */
   }
-  if (!response.ok) throw new Error(typeof body.error === 'string' ? body.error : 'Something went wrong.')
+  if (!response.ok) {
+    const error = new Error(typeof body.error === 'string' ? body.error : 'Something went wrong.') as Error & { status?: number }
+    error.status = response.status
+    throw error
+  }
   return body as T
 }
 
@@ -98,6 +106,39 @@ export async function signInWithTelegram(data: Record<string, unknown>): Promise
   const answer = await request<{ user: AccountUser; token: string }>('/api/auth/telegram', { method: 'POST', body: JSON.stringify(data) })
   setToken(answer.token)
   return answer.user
+}
+
+export type TelegramLoginChallenge = {
+  state: string
+  claimSecret: string
+  loginUrl: string
+  expiresAt: number
+}
+
+export async function startTelegramLogin(): Promise<TelegramLoginChallenge> {
+  try {
+    return await request<TelegramLoginChallenge>('/api/auth/telegram/start', { method: 'POST' })
+  } catch (error) {
+    if ((error as { status?: number }).status === 404) {
+      throw new Error('Redeploy tasky-ovgbgk.freebuff.site first, or sign in there in your browser.')
+    }
+    throw error
+  }
+}
+
+export async function claimTelegramLogin(
+  state: string,
+  claimSecret: string,
+): Promise<{ status: 'pending' } | { status: 'ok'; user: AccountUser }> {
+  const answer = await request<{ status: 'pending' } | { status: 'ok'; token: string; user: AccountUser }>('/api/auth/telegram/claim', {
+    method: 'POST',
+    body: JSON.stringify({ state, claimSecret }),
+  })
+  if (answer.status === 'ok') {
+    setToken(answer.token)
+    return { status: 'ok', user: answer.user }
+  }
+  return { status: 'pending' }
 }
 
 export async function signInWithGoogle(credential: string): Promise<AccountUser> {

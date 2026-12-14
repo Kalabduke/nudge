@@ -44,6 +44,13 @@ const SCHEMA = [
     updated_at INTEGER NOT NULL,
     revision INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS telegram_challenges (
+    state TEXT PRIMARY KEY,
+    secret_hash TEXT NOT NULL,
+    profile_json TEXT,
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
 ]
 
 const ready = new WeakMap<D1Database, Promise<void>>()
@@ -164,6 +171,98 @@ export async function verifyTelegram(data: Record<string, unknown>, botToken: st
     name,
     username: typeof data.username === 'string' ? data.username : null,
     photo: typeof data.photo_url === 'string' ? data.photo_url : null,
+  }
+}
+
+// ---- Telegram browser relay (for desktop / Android / non-production origins) ----
+
+const CHALLENGE_TTL_MS = 5 * 60 * 1000
+const HEX_64 = /^[0-9a-f]{64}$/
+
+async function sha256Hex(value: string): Promise<string> {
+  return toHex(await crypto.subtle.digest('SHA-256', encoder.encode(value)))
+}
+
+export async function startTelegramChallenge(db: D1Database): Promise<{ state: string; claimSecret: string; expiresAt: number }> {
+  const now = Date.now()
+  await db.prepare('DELETE FROM telegram_challenges WHERE expires_at <= ?').bind(now).run()
+  const state = randomToken()
+  const claimSecret = randomToken()
+  const secretHash = await sha256Hex(claimSecret)
+  const expiresAt = now + CHALLENGE_TTL_MS
+  await db
+    .prepare('INSERT INTO telegram_challenges (state, secret_hash, profile_json, expires_at, created_at) VALUES (?, ?, NULL, ?, ?)')
+    .bind(state, secretHash, expiresAt, now)
+    .run()
+  return { state, claimSecret, expiresAt }
+}
+
+export async function isTelegramChallengePending(db: D1Database, state: string): Promise<boolean> {
+  if (!HEX_64.test(state)) return false
+  const row = await db
+    .prepare('SELECT expires_at, profile_json FROM telegram_challenges WHERE state = ?')
+    .bind(state)
+    .first<{ expires_at: number; profile_json: string | null }>()
+  return Boolean(row && row.expires_at > Date.now() && row.profile_json === null)
+}
+
+export async function completeTelegramChallenge(db: D1Database, state: string, data: Record<string, unknown>, botToken: string): Promise<void> {
+  if (!HEX_64.test(state)) throw new Error('Invalid sign-in link.')
+  const now = Date.now()
+  const row = await db
+    .prepare('SELECT expires_at, profile_json FROM telegram_challenges WHERE state = ?')
+    .bind(state)
+    .first<{ expires_at: number; profile_json: string | null }>()
+  if (!row || row.expires_at <= now) throw new Error('This sign-in link has expired. Start again from Nudge.')
+  if (row.profile_json !== null) throw new Error('This sign-in link has already been used.')
+
+  const profile = await verifyTelegram(data, botToken)
+  const updated = await db
+    .prepare('UPDATE telegram_challenges SET profile_json = ? WHERE state = ? AND profile_json IS NULL AND expires_at > ?')
+    .bind(JSON.stringify(profile), state, now)
+    .run()
+  if ((updated.meta?.changes ?? 0) < 1) {
+    throw new Error('This sign-in link has expired or was already used.')
+  }
+}
+
+export async function claimTelegramChallenge(
+  db: D1Database,
+  state: string,
+  claimSecret: string,
+): Promise<'pending' | { token: string; user: AccountUser }> {
+  if (!HEX_64.test(state) || !HEX_64.test(claimSecret)) {
+    throw new Error('Invalid sign-in session.')
+  }
+  const now = Date.now()
+  const row = await db
+    .prepare('SELECT secret_hash, profile_json, expires_at FROM telegram_challenges WHERE state = ?')
+    .bind(state)
+    .first<{ secret_hash: string; profile_json: string | null; expires_at: number }>()
+  if (!row || row.expires_at <= now) {
+    if (row) await db.prepare('DELETE FROM telegram_challenges WHERE state = ?').bind(state).run()
+    throw new Error('Telegram sign-in expired. Please try again.')
+  }
+  const secretHash = await sha256Hex(claimSecret)
+  if (!same(secretHash, row.secret_hash)) {
+    throw new Error('Invalid sign-in session.')
+  }
+  if (row.profile_json === null) return 'pending'
+
+  const consumed = await db
+    .prepare('DELETE FROM telegram_challenges WHERE state = ? AND secret_hash = ? AND profile_json IS NOT NULL')
+    .bind(state, secretHash)
+    .run()
+  if ((consumed.meta?.changes ?? 0) < 1) {
+    throw new Error('Telegram sign-in was already claimed.')
+  }
+
+  const profile = JSON.parse(row.profile_json) as { id: string; name: string; username: string | null; photo: string | null }
+  const userId = await upsertUser(db, 'telegram', profile.id, profile)
+  const token = await createSession(db, userId)
+  return {
+    token,
+    user: { provider: 'telegram', name: profile.name, username: profile.username, photo: profile.photo },
   }
 }
 
