@@ -48,7 +48,7 @@ import { EASE_OUT } from './lib/motion'
 import { PrefsContext } from './app/prefs'
 import { publishPushReminders, startReminderTicker } from './lib/push'
 import { parseQuickAdd } from './lib/quickAdd'
-import { nextReminderAt, reminderBody, showWebNotification, syncReminders } from './lib/reminders'
+import { listenReminderNotifications, nextReminderAt, reminderBody, showWebNotification, syncReminders } from './lib/reminders'
 import { readReminderActions } from './lib/reminderActions'
 import { readShared, sendLink, shareList, sharedCodeFromPath } from './lib/share'
 import { searchTasks } from './lib/search'
@@ -195,35 +195,37 @@ export function App() {
     return () => query.removeEventListener('change', on)
   }, [state.prefs])
 
-  // Keep the Android app's task reminders in step with the tasks. Elsewhere
-  // this does nothing.
+  // Keep Android/push reminders in sync with tasks, completions, fired keys, and sign-in state.
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void syncReminders(state.tasks)
-      void publishPushReminders(state.tasks)
+      void publishPushReminders(state.tasks, state.fired ?? [])
       void syncWidget(state.tasks)
-    }, 800)
+    }, 500)
     return () => window.clearTimeout(timer)
-  }, [state.tasks])
+  }, [state.tasks, state.fired, account])
 
   // Reminders that come due while Nudge is open: a toast, and a system
-  // notification when the browser allows it.
+  // notification when the browser allows it. Synced `state.fired` stops other
+  // devices from re-showing the same reminder.
   const firedReminders = useRef<Set<string> | null>(null)
   if (firedReminders.current === null) firedReminders.current = loadFired()
   useEffect(() => {
     const fired = firedReminders.current!
+    for (const k of state.fired ?? []) fired.add(k)
     const check = () => {
       const now = Date.now()
       // Only a reminder that just came due shows now. One from hours ago is
       // old news, and a second popup for it is noise.
       const stale = now - 3 * 60 * 1000
+      const newlyFired: string[] = []
       for (const task of state.tasks) {
         const at = task.remindAt
         if (task.done || at === null || at > now || at < stale) continue
         const key = `${task.id}:${at}`
         if (fired.has(key)) continue
         fired.add(key)
-        saveFired(fired)
+        newlyFired.push(key)
         notify(
           <>
             Reminder: <span className="font-semibold">{task.title}</span>
@@ -236,9 +238,13 @@ export function App() {
           ],
         )
         // One reminder is enough: a system popup only when Nudge is hidden.
-        if (document.visibilityState !== 'visible') void showWebNotification(task.title, reminderBody(task), key)
+        if (document.visibilityState !== 'visible') void showWebNotification(task.title, reminderBody(task), key, task.id)
         setFlashId(task.id)
         window.setTimeout(() => setFlashId((id) => (id === task.id ? null : id)), 2600)
+      }
+      if (newlyFired.length) {
+        saveFired(fired)
+        actions.markFired(newlyFired)
       }
     }
     // One timer that sleeps until the next reminder, and never longer than a
@@ -261,31 +267,40 @@ export function App() {
       window.clearTimeout(timer)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [state.tasks, notify, actions])
+  }, [state.tasks, state.fired, notify, actions])
 
-  // Done or Snooze pressed on a system notification is carried out here: when
-  // Nudge starts, when it comes back to the front, and when the service worker
-  // says a button was pressed.
+  // Done, Snooze, or Open pressed on a system notification (Web Push, Android, or Desktop):
+  // waits for any in-flight cloud pull so actions never race against startup sync.
   useEffect(() => {
     let busy = false
+    const handleNotificationItems = async (items: { taskId: string; action: 'done' | 'snooze' | 'open' }[]) => {
+      if (!items.length) return
+      await syncQueue.current.catch(() => {})
+      const tasks = stateRef.current.tasks
+      let changed = 0
+      for (const item of items) {
+        const task = tasks.find((t) => t.id === item.taskId)
+        if (!task) continue
+        if (item.action === 'open') {
+          setOpenId(task.id)
+          continue
+        }
+        if (item.action === 'done') {
+          if (task.done) continue
+          actions.toggleTask(task.id)
+        } else {
+          actions.updateTask(task.id, { remindAt: Date.now() + 10 * 60 * 1000 })
+        }
+        changed++
+      }
+      if (changed) notify('Reminder updated from the notification.')
+    }
     const apply = async () => {
       if (busy) return
       busy = true
       try {
         const queued = await readReminderActions()
-        let changed = 0
-        for (const item of queued) {
-          const task = state.tasks.find((t) => t.id === item.taskId)
-          if (!task) continue
-          if (item.action === 'done') {
-            if (task.done) continue
-            actions.toggleTask(task.id)
-          } else {
-            actions.updateTask(task.id, { remindAt: Date.now() + 10 * 60 * 1000 })
-          }
-          changed++
-        }
-        if (changed) notify('Reminder updated from the notification.')
+        await handleNotificationItems(queued)
       } finally {
         busy = false
       }
@@ -300,12 +315,16 @@ export function App() {
       if (event.data && event.data.type === 'reminder-action') void apply()
     }
     navigator.serviceWorker?.addEventListener('message', onMessage)
+    const offNative = listenReminderNotifications((item) => {
+      void handleNotificationItems([item])
+    })
     return () => {
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('focus', onVisible)
       navigator.serviceWorker?.removeEventListener('message', onMessage)
+      offNative()
     }
-  }, [state.tasks, actions, notify])
+  }, [actions, notify])
 
   // While the app is open, keep the reminder timer moving for closed devices.
   useEffect(() => startReminderTicker(), [])

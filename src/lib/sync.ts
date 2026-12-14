@@ -14,7 +14,7 @@ const SYNC_BASE_KEY = 'tasky:syncBase'
 
 /** Canonical JSON key for the synced parts of State (excludes local device wallpaper). */
 export function syncKey(state: State): string {
-  return JSON.stringify([state.tasks, state.lists, state.tags, state.prefs])
+  return JSON.stringify([state.tasks, state.lists, state.tags, state.prefs, state.fired ?? []])
 }
 
 export function loadSyncSnapshot(): SyncSnapshot | null {
@@ -167,11 +167,13 @@ export function mergeStates(base: State | null, local: State, remote: State): St
   const baseTasks = base?.tasks ?? []
   const baseLists = base?.lists ?? []
   const baseTags = base?.tags ?? []
+  const fired = [...new Set([...(remote.fired ?? []), ...(local.fired ?? [])])].slice(-200)
 
   return {
     tasks: mergeById(baseTasks, local.tasks, remote.tasks, mergeTaskConflict),
     lists: mergeById(baseLists, local.lists, remote.lists, (_b, l) => l),
     tags: mergeById(baseTags, local.tags, remote.tags, (_b, l) => l),
     prefs: mergePrefs(base?.prefs, local.prefs, remote.prefs),
+    ...(fired.length ? { fired } : {}),
   }
 }

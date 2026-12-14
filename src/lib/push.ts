@@ -3,7 +3,7 @@
 // worker then shows it, so a reminder arrives with the app closed.
 
 import type { Task } from '../app/store'
-import { apiUrl } from './account'
+import { apiUrl, getToken } from './account'
 import { isNativeApp } from './reminders'
 
 const DEVICE_KEY = 'nudge:push-device'
@@ -126,15 +126,18 @@ export async function enablePush(): Promise<boolean> {
 type PushReminderPayload = { key: string; id?: string; at: number; title: string; body: string }
 
 async function send(device: string, secret: string, endpoint: string, reminders: PushReminderPayload[]): Promise<void> {
+  const token = getToken()
+  const headers: Record<string, string> = { 'content-type': 'application/json' }
+  if (token) headers.authorization = `Bearer ${token}`
   await fetch(apiUrl('/api/push/subscribe'), {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers,
     body: JSON.stringify({ device, secret, endpoint, reminders }),
   })
 }
 
 /** Send the current reminders to the server; does nothing when push is off. */
-export async function publishPushReminders(tasks: Task[]): Promise<void> {
+export async function publishPushReminders(tasks: Task[], fired: string[] = []): Promise<void> {
   if (!pushSupported() || Notification.permission !== 'granted') return
   try {
     const registration = await navigator.serviceWorker.getRegistration()
@@ -144,8 +147,9 @@ export async function publishPushReminders(tasks: Task[]): Promise<void> {
     const secret = deviceSecret()
     await handoff(id, secret)
     const now = Date.now()
+    const firedSet = new Set(fired)
     const reminders = tasks
-      .filter((task) => !task.done && task.remindAt !== null && task.remindAt > now - 24 * 60 * 60 * 1000)
+      .filter((task) => !task.done && task.remindAt !== null && task.remindAt > now - 24 * 60 * 60 * 1000 && !firedSet.has(`${task.id}:${task.remindAt}`))
       .sort((a, b) => (a.remindAt ?? 0) - (b.remindAt ?? 0))
       .slice(0, MAX_PUSH_REMINDERS)
       .map((task) => ({

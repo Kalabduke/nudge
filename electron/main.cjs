@@ -255,6 +255,32 @@ app.whenReady().then(() => {
 
   createWindow()
   const win = BrowserWindow.getAllWindows()[0]
+  ipcMain.handle('nudge:notify', (_event, payload) => {
+    try {
+      const title = typeof payload?.title === 'string' ? payload.title.slice(0, 120) : 'Nudge'
+      const body = typeof payload?.body === 'string' ? payload.body.slice(0, 200) : 'A task is due.'
+      const taskId = typeof payload?.taskId === 'string' ? payload.taskId : ''
+      const opts = { title, body }
+      if (process.platform === 'darwin' && taskId) {
+        opts.actions = [
+          { type: 'button', text: 'Done' },
+          { type: 'button', text: 'Snooze 10 min' },
+        ]
+      }
+      const note = new Notification(opts)
+      const dispatch = (action) => {
+        const target = win && !win.isDestroyed() ? win : BrowserWindow.getAllWindows()[0]
+        if (!target || target.isDestroyed()) return
+        if (target.isMinimized()) target.restore()
+        target.show()
+        target.focus()
+        if (taskId) target.webContents.send('nudge:reminder-action', { taskId, action })
+      }
+      note.on('click', () => dispatch('open'))
+      note.on('action', (_evt, idx) => dispatch(idx === 0 ? 'done' : 'snooze'))
+      note.show()
+    } catch {}
+  })
   setupAutoUpdate(win)
 
   app.on('activate', () => {

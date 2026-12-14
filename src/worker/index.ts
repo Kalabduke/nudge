@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 
-import { cleanReminders, deviceStatus, lastTick, publicKey, runTick, saveDevice, takeDue } from './push'
+import { cleanReminders, deviceStatus, lastTick, publicKey, runTick, saveDevice, syncUserPushReminders, takeDue, type PushReminder } from './push'
 import { readShare, saveShare } from './shares'
 import {
   claimAuthChallenge,
@@ -465,6 +465,28 @@ app.put('/api/data', async (c) => {
       .run()
 
     const row = await c.env.DB.prepare('SELECT revision FROM sync_data WHERE user_id = ?').bind(found.id).first<{ revision: number }>()
+    try {
+      const parsed = JSON.parse(json) as { tasks?: unknown[]; fired?: unknown[] }
+      if (Array.isArray(parsed?.tasks)) {
+        const firedSet = new Set(Array.isArray(parsed.fired) ? parsed.fired.filter((k): k is string => typeof k === 'string') : [])
+        const active: PushReminder[] = cleanReminders(
+          parsed.tasks
+            .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+            .filter((t) => t.done !== true && typeof t.remindAt === 'number' && t.remindAt > now - 24 * 60 * 60 * 1000 && !firedSet.has(`${String(t.id ?? '')}:${t.remindAt}`))
+            .sort((a, b) => Number(a.remindAt) - Number(b.remindAt))
+            .map((t) => ({
+              key: `${String(t.id ?? '')}:${t.remindAt}`,
+              id: String(t.id ?? ''),
+              at: Number(t.remindAt),
+              title: typeof t.title === 'string' && t.title.trim() ? t.title.trim() : 'Nudge',
+              body: typeof t.notes === 'string' && t.notes.trim() ? t.notes.trim().split('\n')[0] : 'Nudge reminder',
+            })),
+        )
+        await syncUserPushReminders(c.env.DB, found.id, active)
+      }
+    } catch {
+      /* never fail task sync if push pruning sees unusual JSON */
+    }
     return c.json({ ok: true, updatedAt: now, revision: row?.revision ?? 1 }, 200, PRIVATE)
   } catch {
     return badRequest(c, 'Could not save your tasks.', 500)
@@ -494,7 +516,9 @@ app.post('/api/push/subscribe', async (c) => {
   if (!device || !secret || !/^https:\/\//.test(endpoint)) return badRequest(c, 'Bad request.')
 
   try {
-    await saveDevice(c.env.DB, device, secret, endpoint, cleanReminders(body.reminders))
+    const token = bearer(c)
+    const found = token ? await userForToken(c.env.DB, token).catch(() => null) : null
+    await saveDevice(c.env.DB, device, secret, endpoint, cleanReminders(body.reminders), found?.id ?? null)
     return c.json({ ok: true }, 200, PRIVATE)
   } catch (error) {
     const msg = error instanceof Error ? error.message : 'Could not save the reminder.'

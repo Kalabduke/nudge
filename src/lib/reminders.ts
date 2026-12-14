@@ -87,25 +87,49 @@ export function canNotify(): boolean {
  * Show a reminder as a system notification. It goes through the service worker
  * when there is one, because Chrome on Android only accepts that route.
  */
-export async function showWebNotification(title: string, body: string, tag: string): Promise<void> {
+export async function showWebNotification(title: string, body: string, tag: string, taskId?: string): Promise<void> {
+  if (typeof window !== 'undefined' && window.nudgeDesktop?.showNotification) {
+    try {
+      await window.nudgeDesktop.showNotification({ title, body, tag, taskId })
+      return
+    } catch {
+      /* fall through to browser notification */
+    }
+  }
   if (!canNotify()) return
   try {
     const registration = await navigator.serviceWorker?.getRegistration()
     if (registration) {
-      await registration.showNotification(title, {
+      const options: NotificationOptions & { actions?: { action: string; title: string }[] } = {
         body,
         tag,
         icon: '/icons/icon-192.png',
         badge: '/icons/icon-192.png',
-        data: { url: '/' },
-      })
+        data: { url: '/', taskId: taskId ?? null },
+        ...(taskId
+          ? {
+              actions: [
+                { action: 'done', title: 'Done' },
+                { action: 'snooze', title: 'Snooze 10 min' },
+              ],
+            }
+          : {}),
+      }
+      await registration.showNotification(title, options)
       return
     }
   } catch {
     /* fall through to the page notification */
   }
   try {
-    new Notification(title, { body, tag })
+    const n = new Notification(title, { body, tag })
+    n.onclick = () => {
+      try {
+        window.focus()
+      } catch {
+        /* ignore */
+      }
+    }
   } catch {
     /* some browsers block the constructor */
   }
@@ -151,6 +175,18 @@ export async function syncReminders(tasks: Task[]): Promise<void> {
       vibration: true,
     })
 
+    await LocalNotifications.registerActionTypes({
+      types: [
+        {
+          id: 'REMINDER_ACTIONS',
+          actions: [
+            { id: 'done', title: 'Done' },
+            { id: 'snooze', title: 'Snooze 10 min' },
+          ],
+        },
+      ],
+    })
+
     await LocalNotifications.schedule({
       notifications: planned.map((reminder) => ({
         id: reminder.id,
@@ -158,11 +194,48 @@ export async function syncReminders(tasks: Task[]): Promise<void> {
         body: reminder.body,
         channelId: 'reminders',
         smallIcon: 'ic_stat_tasky',
+        actionTypeId: 'REMINDER_ACTIONS',
         schedule: { at: reminder.at, allowWhileIdle: true },
         extra: { taskId: reminder.taskId },
       })),
     })
   } catch {
     // Reminders are a bonus: never break the app because of them.
+  }
+}
+
+export type ReminderNotificationAction = { taskId: string; action: 'done' | 'snooze' | 'open' }
+
+/** Listen for Android/Electron notification clicks and Done/Snooze actions. */
+export function listenReminderNotifications(onAction: (item: ReminderNotificationAction) => void): () => void {
+  const cleanups: (() => void)[] = []
+
+  if (typeof window !== 'undefined' && window.nudgeDesktop?.onReminderAction) {
+    cleanups.push(window.nudgeDesktop.onReminderAction(onAction))
+  }
+
+  let disposed = false
+  let handle: { remove: () => Promise<void> } | null = null
+  if (isNativeApp()) {
+    void loadPlugin().then(async (LocalNotifications) => {
+      if (!LocalNotifications || disposed) return
+      try {
+        handle = await LocalNotifications.addListener('localNotificationActionPerformed', (event) => {
+          const taskId = event?.notification?.extra?.taskId
+          if (typeof taskId !== 'string' || !taskId) return
+          const actionId = event.actionId
+          if (actionId === 'done' || actionId === 'snooze') onAction({ taskId, action: actionId })
+          else onAction({ taskId, action: 'open' })
+        })
+      } catch {
+        /* ignore if listener fails */
+      }
+    })
+  }
+
+  return () => {
+    disposed = true
+    for (const off of cleanups) off()
+    void handle?.remove().catch(() => {})
   }
 }

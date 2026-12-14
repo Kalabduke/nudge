@@ -21,7 +21,8 @@ const SCHEMA = [
     reminders TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
     last_push INTEGER NOT NULL DEFAULT 0,
-    secret_hash TEXT NOT NULL DEFAULT ''
+    secret_hash TEXT NOT NULL DEFAULT '',
+    user_id TEXT
   )`,
   `CREATE TABLE IF NOT EXISTS push_sent (
     device TEXT NOT NULL,
@@ -44,6 +45,11 @@ export function ensurePushSchema(db: D1Database): Promise<void> {
       for (const sql of SCHEMA) await db.prepare(sql).run()
       try {
         await db.prepare("ALTER TABLE push_devices ADD COLUMN secret_hash TEXT NOT NULL DEFAULT ''").run()
+      } catch {
+        /* column already exists */
+      }
+      try {
+        await db.prepare('ALTER TABLE push_devices ADD COLUMN user_id TEXT').run()
       } catch {
         /* column already exists */
       }
@@ -189,6 +195,7 @@ export async function saveDevice(
   secret: string,
   endpoint: string,
   reminders: PushReminder[],
+  userId: string | null = null,
 ): Promise<void> {
   if (!isAllowedPushEndpoint(endpoint)) throw new Error('Invalid push endpoint.')
   if (!DEVICE_SECRET_RE.test(secret)) throw new Error('Invalid device secret.')
@@ -200,12 +207,22 @@ export async function saveDevice(
   }
   await db
     .prepare(
-      `INSERT INTO push_devices (device, endpoint, reminders, updated_at, last_push, secret_hash) VALUES (?, ?, ?, ?, 0, ?)
-       ON CONFLICT(device) DO UPDATE SET endpoint = excluded.endpoint, reminders = excluded.reminders, updated_at = excluded.updated_at, secret_hash = excluded.secret_hash`,
+      `INSERT INTO push_devices (device, endpoint, reminders, updated_at, last_push, secret_hash, user_id) VALUES (?, ?, ?, ?, 0, ?, ?)
+       ON CONFLICT(device) DO UPDATE SET endpoint = excluded.endpoint, reminders = excluded.reminders, updated_at = excluded.updated_at, secret_hash = excluded.secret_hash, user_id = excluded.user_id`,
     )
-    .bind(device, endpoint, JSON.stringify(reminders), Date.now(), secretHash)
+    .bind(device, endpoint, JSON.stringify(reminders), Date.now(), secretHash, userId)
     .run()
   await db.prepare('DELETE FROM push_sent WHERE at < ?').bind(Date.now() - KEEP_MS).run()
+}
+
+/** Propagate synced reminder changes (completions/snoozes/edits) across all Web Push devices signed into this user. */
+export async function syncUserPushReminders(db: D1Database, userId: string, reminders: PushReminder[]): Promise<void> {
+  if (!userId) return
+  await ensurePushSchema(db)
+  await db
+    .prepare('UPDATE push_devices SET reminders = ?, updated_at = ? WHERE user_id = ?')
+    .bind(JSON.stringify(reminders.slice(0, MAX_REMINDERS)), Date.now(), userId)
+    .run()
 }
 
 /** The reminders that are due now and not shown yet; marks them as shown. */

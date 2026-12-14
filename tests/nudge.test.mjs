@@ -326,12 +326,14 @@ test('mergeStates preserves new tasks from both devices and honors deletions', a
     lists: [],
     tags: [],
     prefs,
+    fired: ['t1:100'],
   }
   const remote = {
     tasks: [makeTask('t1', 'Shared', { starred: true }), makeTask('t4', 'Created on desktop')],
     lists: [],
     tags: [],
     prefs,
+    fired: ['t4:200'],
   }
 
   const merged = mergeStates(base, local, remote)
@@ -340,4 +342,66 @@ test('mergeStates preserves new tasks from both devices and honors deletions', a
     ['t1', 't4', 't3'],
   )
   assert.equal(merged.tasks[0].starred, true)
+  assert.deepEqual(merged.fired, ['t4:200', 't1:100'])
+})
+
+test('PUT /api/data prunes completed reminders across all push_devices for the same user', async () => {
+  const workerMod = await import(pathToFileURL(path.join(ROOT, 'dist/tasks/index.js')).href)
+  const worker = workerMod.default
+  const { db } = makeD1Mock()
+  const BOT_TOKEN = '123456:TEST_BOT_TOKEN'
+  const env = { DB: db, TELEGRAM_BOT_TOKEN: BOT_TOKEN, TELEGRAM_BOT_USERNAME: 'NudgeTestBot' }
+  const req = (url, init = {}) => worker.fetch(new Request(`https://tasky-ovgbgk.freebuff.site${url}`, init), env)
+
+  const authDate = Math.floor(Date.now() / 1000)
+  const data = { id: 99, first_name: 'Kaleab', auth_date: authDate }
+  const checkString = Object.keys(data)
+    .sort()
+    .map((k) => `${k}=${data[k]}`)
+    .join('\n')
+  const secretKey = crypto.createHash('sha256').update(BOT_TOKEN).digest()
+  const hash = crypto.createHmac('sha256', secretKey).update(checkString).digest('hex')
+  const login = await (
+    await req('/api/auth/telegram', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...data, hash }),
+    })
+  ).json()
+
+  const future = Date.now() + 60_000
+  const devSecret = 'b'.repeat(64)
+  assert.equal(
+    (await req('/api/push/subscribe', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${login.token}` },
+      body: JSON.stringify({
+        device: 'ios-pwa',
+        secret: devSecret,
+        endpoint: 'https://web.push.apple.com/sub-1',
+        reminders: [{ key: `t1:${future}`, id: 't1', at: future, title: 'Ping', body: 'Due' }],
+      }),
+    })).status,
+    200,
+  )
+
+  // Completing t1 in /api/data clears it from ios-pwa's push schedule immediately.
+  assert.equal(
+    (await req('/api/data', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${login.token}` },
+      body: JSON.stringify({
+        json: JSON.stringify({
+          tasks: [{ id: 't1', title: 'Ping', done: true, remindAt: future }],
+          lists: [],
+        }),
+      }),
+    })).status,
+    200,
+  )
+
+  const status = await (
+    await req('/api/push/status?device=ios-pwa', { headers: { 'x-device-secret': devSecret } })
+  ).json()
+  assert.equal(status.status.reminders, 0)
 })

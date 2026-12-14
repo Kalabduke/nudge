@@ -78,7 +78,7 @@ export type Prefs = {
 /** What the main area shows: a smart list or one of the user's lists. */
 export type View = { kind: 'smart'; id: SmartListId } | { kind: 'list'; id: string }
 
-export type State = { tasks: Task[]; lists: TaskList[]; tags: Tag[]; prefs: Prefs }
+export type State = { tasks: Task[]; lists: TaskList[]; tags: Tag[]; prefs: Prefs; fired?: string[] }
 
 type Action =
   | { type: 'add'; task: Task }
@@ -94,6 +94,7 @@ type Action =
   | { type: 'updateTag'; id: string; patch: Partial<Tag> }
   | { type: 'removeTag'; id: string }
   | { type: 'prefs'; patch: Partial<Prefs> }
+  | { type: 'markFired'; keys: string[] }
   | { type: 'replace'; state: State }
 
 export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4)
@@ -238,6 +239,9 @@ export function normalizeState(raw: unknown): State {
       tags: t.tags.filter((id) => tagIds.has(id)),
     }))
   const prefs = obj(s.prefs)
+  const fired = Array.isArray(s.fired)
+    ? [...new Set(s.fired.filter((k): k is string => typeof k === 'string' && k.length > 0 && k.length <= 120))].slice(-200)
+    : []
   return {
     tasks,
     lists,
@@ -250,6 +254,7 @@ export function normalizeState(raw: unknown): State {
       calendar: prefs.calendar === 'ethiopic' ? 'ethiopic' : 'gregory',
       theme: prefs.theme === 'light' || prefs.theme === 'dark' ? prefs.theme : 'system',
     },
+    ...(fired.length ? { fired } : {}),
   }
 }
 
@@ -369,6 +374,13 @@ function reducer(state: State, action: Action): State {
       }
     case 'prefs':
       return { ...state, prefs: { ...state.prefs, ...action.patch } }
+    case 'markFired': {
+      const prev = state.fired ?? []
+      const seen = new Set(prev)
+      const added = action.keys.filter((k) => k && k.length <= 120 && !seen.has(k))
+      if (!added.length) return state
+      return { ...state, fired: [...prev, ...added].slice(-200) }
+    }
     case 'replace':
       return action.state
   }
@@ -429,6 +441,7 @@ export function useTasky() {
       updateTag: (id: string, patch: Partial<Tag>) => dispatch({ type: 'updateTag', id, patch }),
       removeTag: (id: string) => dispatch({ type: 'removeTag', id }),
       setPrefs: (patch: Partial<Prefs>) => dispatch({ type: 'prefs', patch }),
+      markFired: (keys: string[]) => dispatch({ type: 'markFired', keys }),
       replace: (state: State) => dispatch({ type: 'replace', state }),
       /** Back to the three sample tasks, keeping the chosen background. */
       reset: () => dispatch({ type: 'replace', state: { ...seedState(), prefs: load().prefs } }),
