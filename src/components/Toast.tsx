@@ -19,14 +19,14 @@ export type ToastData = {
 export function Toast({ toast, onDismiss }: { toast: ToastData | null; onDismiss: () => void }) {
   return (
     <div aria-live="polite" className="pointer-events-none fixed inset-x-0 bottom-5 z-[80] flex justify-center px-4">
-      <AnimatePresence>
+      <AnimatePresence mode="popLayout">
         {toast && (
           <motion.div
             key={toast.key}
             role="status"
-            initial={{ opacity: 0, y: 16, scale: 0.96 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 10, scale: 0.98 }}
+            initial={{ opacity: 0, transform: 'translateY(16px) scale(0.96)' }}
+            animate={{ opacity: 1, transform: 'translateY(0px) scale(1)' }}
+            exit={{ opacity: 0, transform: 'translateY(10px) scale(0.98)' }}
             transition={SPRING.snappy}
             className={`pointer-events-auto flex max-w-full items-center gap-3 rounded-full py-2 pl-4 text-[14px] text-white shadow-[var(--shadow-pop)] backdrop-blur-md ${
               toast.action || toast.extraActions?.length ? 'pr-2' : 'pr-4'

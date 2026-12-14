@@ -24,6 +24,7 @@ const rel = 'release'
 const linuxFile = `Nudge-${version}-x86_64.AppImage`
 const winFile = `Nudge-Setup-${version}.exe`
 const winBlockmap = `${winFile}.blockmap`
+const apkFile = `Nudge-${version}-android.apk`
 
 function run(cmd, args, opts = {}) {
   console.log(`$ ${cmd} ${args.join(' ')}`)
@@ -86,19 +87,15 @@ function ensureRelease(releaseTag, title, releaseNotes, isLatest) {
 
 // 1. Versioned release: upload binaries, blockmap, AND latest*.yml (required by GitHubProvider).
 ensureRelease(tag, `Nudge ${version}`, notes, true)
-gh([
-  'release',
-  'upload',
-  tag,
+const uploadFiles = [
   path.join(rel, linuxFile),
   path.join(rel, winFile),
   path.join(rel, winBlockmap),
   path.join(rel, 'latest.yml'),
   path.join(rel, 'latest-linux.yml'),
-  '-R',
-  REPO,
-  '--clobber',
-])
+]
+if (exists(apkFile)) uploadFiles.push(path.join(rel, apkFile))
+gh(['release', 'upload', tag, ...uploadFiles, '-R', REPO, '--clobber'])
 gh(['release', 'edit', tag, '-R', REPO, '--latest'])
 
 // 2. Feed redirect target: keep the "latest" tag pointing at the current ymls without stealing GitHub's Latest badge.

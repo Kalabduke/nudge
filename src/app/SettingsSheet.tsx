@@ -1,5 +1,5 @@
-import { Check, Download, Trash2, Upload, X } from 'lucide-react'
-import { useRef, useState, type ReactNode } from 'react'
+import { Check, Download, RefreshCw, Trash2, Upload, X } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { Button } from '../components/Button'
 import { Drawer } from '../components/Drawer'
@@ -44,8 +44,12 @@ const SHORTCUTS: [string[], string][] = [
   [['/'], 'Search'],
   [['['], 'Show or hide the sidebar'],
   [['Space'], 'Complete the focused task'],
+  [['S'], 'Star or unstar the focused task'],
+  [['T'], 'Move the focused task to Today'],
+  [['Del'], 'Delete the focused task'],
   [['Alt', '↑'], 'Move the focused task up'],
-  [['Esc'], 'Close'],
+  [['Shift', 'Click'], 'Select tasks for bulk actions'],
+  [['Esc'], 'Close or clear selection'],
 ]
 
 /** Settings: background, tags, import/export and shortcuts. */
@@ -197,6 +201,50 @@ function StyleSettings({ state, actions }: { state: State; actions: Actions }) {
 
 function InstallRow() {
   const { canInstall, installed, install } = useInstall()
+  const desktop = typeof window !== 'undefined' ? window.nudgeDesktop : undefined
+  const [version, setVersion] = useState<string | null>(null)
+  const [updateMsg, setUpdateMsg] = useState<string | null>(null)
+  const [checking, setChecking] = useState(false)
+
+  useEffect(() => {
+    if (!desktop) return
+    void desktop.getVersion().then(setVersion).catch(() => {})
+    return desktop.onUpdateStatus(({ status, detail }) => {
+      if (status === 'checking') {
+        setChecking(true)
+        setUpdateMsg('Checking for updates…')
+      } else {
+        setChecking(false)
+        if (status === 'up-to-date') setUpdateMsg(`Up to date (v${detail ?? version ?? ''}).`)
+        else if (status === 'downloading') setUpdateMsg(`Downloading v${detail ?? ''}…`)
+        else if (status === 'ready') setUpdateMsg(`v${detail ?? ''} ready — restart to install.`)
+        else if (status === 'dev') setUpdateMsg('Development build.')
+        else if (status === 'error') setUpdateMsg(detail || 'Could not check for updates.')
+      }
+    })
+  }, [desktop, version])
+
+  if (desktop) {
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[16px] border border-line px-4 py-3">
+        <div>
+          <p className="text-[14px] font-semibold text-ink">Nudge Desktop {version ? `v${version}` : ''}</p>
+          <p className="text-[12.5px] text-muted">{updateMsg ?? 'Automatic updates enabled via GitHub releases.'}</p>
+        </div>
+        <Button
+          size="sm"
+          variant="secondary"
+          loading={checking}
+          onClick={() => {
+            setChecking(true)
+            void desktop.checkForUpdates().finally(() => setChecking(false))
+          }}
+        >
+          <RefreshCw size={14} /> Check for updates
+        </Button>
+      </div>
+    )
+  }
 
   if (installed) {
     return (

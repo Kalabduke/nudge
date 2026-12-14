@@ -15,22 +15,21 @@ import {
   Upload,
 } from 'lucide-react'
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { AddTaskBar } from './app/AddTaskBar'
 import type { BackgroundProps } from './app/BackgroundPicker'
-import { CommandPalette, type Command } from './app/CommandPalette'
+import type { Command } from './app/CommandPalette'
 import { CompletedView } from './app/CompletedView'
 import { SIDEBAR_WIDTH, SMART_ICONS, Sidebar } from './app/Sidebar'
-import { SettingsSheet } from './app/SettingsSheet'
 import { TagFilter } from './app/TagFilter'
-import { TaskDrawer } from './app/TaskDrawer'
 import { TaskView, groupOpen, type Empty } from './app/TaskView'
 import { DragProvider, type DropTarget } from './app/dnd'
 import { LIST_ICONS } from './app/listIcons'
 import { bucketOf, defaultsFor, dropPatch, inView, nextDue, uid, useTasky, type State, type Task, type TaskList, type View } from './app/store'
 import { IconButton } from './components/IconButton'
 import { IconChip } from './components/IconChip'
+import { ProgressRing } from './components/ProgressRing'
 import { Scenery } from './components/Scenery'
 import { SegmentedControl } from './components/SegmentedControl'
 import { Toast, type ToastData } from './components/Toast'
@@ -39,7 +38,11 @@ import { isOverlayOpen } from './components/useOverlay'
 import { BACKGROUND_PHOTO, COPY, DATE_FILTERS, LIST_EMPTY, SCENES, SMART_LISTS, type SceneId, type Tone } from './data'
 import { fetchConfig, fetchMe, fetchRemote, pushRemote, signOut as signOutAccount, type AccountUser, type ServerConfig } from './lib/account'
 import { clearBackground, loadBackground, saveBackground } from './lib/background'
-import { shortLabel, type DateBucket } from './lib/dates'
+import { shortLabel, todayKey, type DateBucket } from './lib/dates'
+
+const CommandPalette = lazy(() => import('./app/CommandPalette').then((m) => ({ default: m.CommandPalette })))
+const SettingsSheet = lazy(() => import('./app/SettingsSheet').then((m) => ({ default: m.SettingsSheet })))
+const TaskDrawer = lazy(() => import('./app/TaskDrawer').then((m) => ({ default: m.TaskDrawer })))
 import { exportJson, parseImport, saveExport } from './lib/io'
 import { EASE_OUT } from './lib/motion'
 import { PrefsContext } from './app/prefs'
@@ -127,6 +130,8 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [addingList, setAddingList] = useState(false)
   const [completing, setCompleting] = useState<Set<string>>(() => new Set())
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
+  const lastSelectedId = useRef<string | null>(null)
   const [flashId, setFlashId] = useState<string | null>(null)
   const [arrivedId, setArrivedId] = useState<string | null>(null)
   const markArrived = useCallback((id: string) => {
@@ -329,6 +334,8 @@ export function App() {
       setQuery('')
       setDateFilter(null)
       setTagFilter([])
+      setSelectedIds(new Set())
+      lastSelectedId.current = null
       if (narrow) setMobileOpen(false)
     },
     [narrow, state.lists, view],
@@ -371,6 +378,12 @@ export function App() {
   const finishToggle = useCallback(
     (task: Task) => {
       actions.toggleTask(task.id)
+      const isTodayView = !searching && view.kind === 'smart' && view.id === 'today'
+      const remainingToday = state.tasks.filter((t) => !t.done && t.id !== task.id && inView(t, { kind: 'smart', id: 'today' })).length
+      if (isTodayView && !task.done && remainingToday === 0 && !task.repeat) {
+        notify('All done for today!', { label: 'Undo', run: () => actions.toggleTask(task.id) })
+        return
+      }
       const next = task.repeat ? ` · next ${shortLabel(nextDue(task))}` : ''
       notify(
         <>
@@ -380,7 +393,7 @@ export function App() {
         { label: 'Undo', run: () => actions.toggleTask(task.id) },
       )
     },
-    [actions, notify],
+    [actions, notify, searching, view, state.tasks],
   )
 
   const toggle = useCallback(
@@ -733,6 +746,91 @@ export function App() {
     })
   }, [state.tasks, actions, notify])
 
+  const removeTaskWithUndo = useCallback(
+    (t: Task) => {
+      actions.removeTask(t.id)
+      setSelectedIds((prev) => {
+        if (!prev.has(t.id)) return prev
+        const next = new Set(prev)
+        next.delete(t.id)
+        return next
+      })
+      notify(
+        <>
+          Deleted <span className="font-semibold">{t.title}</span>
+        </>,
+        { label: 'Undo', run: () => actions.restoreTasks([t]) },
+      )
+    },
+    [actions, notify],
+  )
+
+  const rescheduleOverdue = useCallback(() => {
+    const overdue = open.filter((t) => bucketOf(t.due) === 'overdue')
+    if (!overdue.length) return
+    const prev = overdue.map((t) => ({ id: t.id, due: t.due }))
+    const today = todayKey()
+    for (const t of overdue) actions.updateTask(t.id, { due: today })
+    notify(`Moved ${overdue.length} overdue ${overdue.length === 1 ? 'task' : 'tasks'} to Today`, {
+      label: 'Undo',
+      run: () => prev.forEach((p) => actions.updateTask(p.id, { due: p.due })),
+    })
+  }, [open, actions, notify])
+
+  const selectTask = useCallback(
+    (task: Task, shiftKey: boolean) => {
+      const ordered = [...groupOpen(open).flatMap((g) => g.tasks), ...done]
+      setSelectedIds((prev) => {
+        const next = new Set(prev)
+        if (shiftKey && lastSelectedId.current) {
+          const a = ordered.findIndex((t) => t.id === lastSelectedId.current)
+          const b = ordered.findIndex((t) => t.id === task.id)
+          if (a >= 0 && b >= 0) {
+            const [lo, hi] = a < b ? [a, b] : [b, a]
+            for (let i = lo; i <= hi; i++) next.add(ordered[i].id)
+            return next
+          }
+        }
+        if (next.has(task.id)) next.delete(task.id)
+        else next.add(task.id)
+        lastSelectedId.current = task.id
+        return next
+      })
+    },
+    [open, done],
+  )
+
+  const bulkComplete = useCallback(() => {
+    const targets = state.tasks.filter((t) => selectedIds.has(t.id) && !t.done)
+    for (const t of targets) actions.toggleTask(t.id)
+    setSelectedIds(new Set())
+    if (targets.length) notify(`Completed ${targets.length} ${targets.length === 1 ? 'task' : 'tasks'}`)
+  }, [state.tasks, selectedIds, actions, notify])
+
+  const bulkToday = useCallback(() => {
+    const targets = state.tasks.filter((t) => selectedIds.has(t.id) && !t.done)
+    if (!targets.length) return
+    const prev = targets.map((t) => ({ id: t.id, due: t.due }))
+    const today = todayKey()
+    for (const t of targets) actions.updateTask(t.id, { due: today })
+    setSelectedIds(new Set())
+    notify(`Moved ${targets.length} ${targets.length === 1 ? 'task' : 'tasks'} to Today`, {
+      label: 'Undo',
+      run: () => prev.forEach((p) => actions.updateTask(p.id, { due: p.due })),
+    })
+  }, [state.tasks, selectedIds, actions, notify])
+
+  const bulkDelete = useCallback(() => {
+    const targets = state.tasks.filter((t) => selectedIds.has(t.id))
+    if (!targets.length) return
+    actions.removeTasks(targets.map((t) => t.id))
+    setSelectedIds(new Set())
+    notify(`Deleted ${targets.length} ${targets.length === 1 ? 'task' : 'tasks'}`, {
+      label: 'Undo',
+      run: () => actions.restoreTasks(targets),
+    })
+  }, [state.tasks, selectedIds, actions, notify])
+
   const commands = useMemo<Command[]>(() => {
     const list: Command[] = [
       { id: 'new-task', group: 'Actions', label: 'New task', icon: Plus, hint: 'N', run: focusAdd },
@@ -825,6 +923,10 @@ export function App() {
         setPaletteOpen((o) => !o)
         return
       }
+      if (e.key === 'Escape' && selectedIds.size > 0 && !isOverlayOpen()) {
+        setSelectedIds(new Set())
+        return
+      }
       const el = e.target as HTMLElement
       if (e.metaKey || e.ctrlKey || e.altKey || isOverlayOpen() || el.closest('input, textarea, [contenteditable="true"]')) return
       if (e.key === '/') {
@@ -839,7 +941,7 @@ export function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [focusAdd, focusSearch, showSidebar, sidebarOpen])
+  }, [focusAdd, focusSearch, showSidebar, sidebarOpen, selectedIds.size])
 
   // Keyboard height from visualViewport so panels stay above the keyboard.
   // On phones the layout viewport stays full height but visual viewport shrinks.
@@ -981,6 +1083,12 @@ export function App() {
                     <IconChip icon={current.icon} tone={current.tone} size={32} filled={current.filled} />
                   </span>
                   <h1 className="text-photo min-w-0 truncate text-[30px] leading-none font-semibold tracking-[-0.01em]">{current.title}</h1>
+                  {!searching && view.kind === 'smart' && view.id === 'today' && base.length > 0 && (
+                    <span className="frost ml-auto inline-flex shrink-0 items-center gap-2 rounded-full px-3 py-1 text-[12.5px] font-semibold text-ink-2 tabular-nums">
+                      <ProgressRing done={done.length} total={base.length} />
+                      {done.length}/{base.length}
+                    </span>
+                  )}
                 </header>
 
                 {isCompletedView ? (
@@ -1012,7 +1120,14 @@ export function App() {
                             return found ? found.id : actions.addTag(name, state.tags.length + i).id
                           })
                           const listId = view.kind === 'list' && !searching ? view.id : null
-                          actions.addTask(title, { due, starred, listId, tags: tagIds, priority: parsed.priority ?? 0 })
+                          actions.addTask(title, {
+                            due: parsed.due ?? due,
+                            remindAt: parsed.remindAt,
+                            starred,
+                            listId,
+                            tags: tagIds,
+                            priority: parsed.priority ?? 0,
+                          })
                           if (searching) setQuery('')
                         }}
                       />
@@ -1043,6 +1158,7 @@ export function App() {
                         open={open}
                         done={done}
                         completing={completing}
+                        selectedIds={selectedIds}
                         lists={state.lists}
                         tags={state.tags}
                         showList={searching || view.kind === 'smart'}
@@ -1051,7 +1167,10 @@ export function App() {
                         onStar={(t) => actions.updateTask(t.id, { starred: !t.starred })}
                         onDue={(t, due) => actions.updateTask(t.id, { due })}
                         onOpen={(t) => setOpenId(t.id)}
+                        onSelect={selectTask}
+                        onRemove={removeTaskWithUndo}
                         onMove={onMove}
+                        onRescheduleOverdue={rescheduleOverdue}
                       />
                     </motion.div>
                   </>
@@ -1060,51 +1179,74 @@ export function App() {
             </main>
           </div>
 
-          <TaskDrawer
-            task={openTask}
-            lists={state.lists}
-            tags={state.tags}
-            onClose={() => setOpenId(null)}
-            onUpdate={actions.updateTask}
-            onToggle={(id) => {
-              const t = state.tasks.find((x) => x.id === id)
-              if (!t) return
-              if (t.done) actions.toggleTask(id)
-              else finishToggle(t)
-            }}
-            onRemove={(id) => {
-              const t = state.tasks.find((x) => x.id === id)
-              setOpenId(null)
-              actions.removeTask(id)
-              if (t)
-                notify(
-                  <>
-                    Deleted <span className="font-semibold">{t.title}</span>
-                  </>,
-                  { label: 'Undo', run: () => actions.restoreTasks([t]) },
-                )
-            }}
-            onCreateTag={(name) => actions.addTag(name, state.tags.length)}
-          />
+          <Suspense fallback={null}>
+            <TaskDrawer
+              task={openTask}
+              lists={state.lists}
+              tags={state.tags}
+              onClose={() => setOpenId(null)}
+              onUpdate={actions.updateTask}
+              onToggle={(id) => {
+                const t = state.tasks.find((x) => x.id === id)
+                if (!t) return
+                if (t.done) actions.toggleTask(id)
+                else finishToggle(t)
+              }}
+              onRemove={(id) => {
+                const t = state.tasks.find((x) => x.id === id)
+                setOpenId(null)
+                if (t) removeTaskWithUndo(t)
+                else actions.removeTask(id)
+              }}
+              onCreateTag={(name) => actions.addTag(name, state.tags.length)}
+            />
 
-          <SettingsSheet
-            open={settingsOpen}
-            onClose={() => setSettingsOpen(false)}
-            state={state}
-            actions={actions}
-            background={background}
-            onImported={imported}
-            account={account}
-            accountConfig={accountConfig}
-            syncStatus={syncStatus}
-            syncError={syncError}
-            onSignedIn={(user) => void signedIn(user)}
-            onSignOut={() => void doSignOut()}
-            onSyncNow={() => void syncNow()}
-            onNotice={(message, undo) => notify(message, undo ? { label: 'Undo', run: undo } : undefined)}
-          />
+            <SettingsSheet
+              open={settingsOpen}
+              onClose={() => setSettingsOpen(false)}
+              state={state}
+              actions={actions}
+              background={background}
+              onImported={imported}
+              account={account}
+              accountConfig={accountConfig}
+              syncStatus={syncStatus}
+              syncError={syncError}
+              onSignedIn={(user) => void signedIn(user)}
+              onSignOut={() => void doSignOut()}
+              onSyncNow={() => void syncNow()}
+              onNotice={(message, undo) => notify(message, undo ? { label: 'Undo', run: undo } : undefined)}
+            />
 
-          <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={commands} />
+            <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} commands={commands} />
+          </Suspense>
+
+          <AnimatePresence>
+            {selectedIds.size > 0 && (
+              <motion.div
+                initial={{ opacity: 0, transform: 'translateY(16px)' }}
+                animate={{ opacity: 1, transform: 'translateY(0px)' }}
+                exit={{ opacity: 0, transform: 'translateY(12px)' }}
+                className="fixed inset-x-0 bottom-5 z-[75] flex justify-center px-4 pointer-events-none"
+              >
+                <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-full bg-[#1c1d21]/92 py-2 pr-2 pl-4 text-[13.5px] text-white shadow-[var(--shadow-pop)] backdrop-blur-md">
+                  <span className="font-semibold tabular-nums">{selectedIds.size} selected</span>
+                  <button type="button" onClick={bulkComplete} className="rounded-full bg-white/15 px-3 py-1 font-semibold hover:bg-white/25">
+                    Complete
+                  </button>
+                  <button type="button" onClick={bulkToday} className="rounded-full bg-white/15 px-3 py-1 font-semibold hover:bg-white/25">
+                    Today
+                  </button>
+                  <button type="button" onClick={bulkDelete} className="rounded-full bg-danger/80 px-3 py-1 font-semibold hover:bg-danger">
+                    Delete
+                  </button>
+                  <button type="button" onClick={() => setSelectedIds(new Set())} className="rounded-full px-2.5 py-1 text-white/75 hover:text-white">
+                    Cancel
+                  </button>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           <UpdateBar show={newVersion} />
           <Toast toast={toast} onDismiss={() => setToast(null)} />

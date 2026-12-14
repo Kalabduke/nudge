@@ -61,7 +61,7 @@ export function AddTaskBar({ inputRef, defaultDue, defaultStarred, onAdd }: Prop
         onChange={(e) => setTitle(e.target.value)}
         placeholder={COPY.addPlaceholder}
         aria-label="New task title"
-        aria-description="Type #tag to tag it and !high, !med or !low to set a priority"
+        aria-description="Type #tag to tag it, !high/!med/!low for priority, today/tomorrow/mon for date, and @9am for reminder"
         maxLength={200}
         className="h-full min-w-0 flex-1 bg-transparent pl-1 text-[16px] text-ink outline-none placeholder:text-[#8f949b]"
       />

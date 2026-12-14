@@ -11,6 +11,7 @@ import { ProgressRing } from '../components/ProgressRing'
 import { StarButton } from '../components/StarButton'
 import { TagChip } from '../components/TagChip'
 import { toneSolid } from '../components/tones'
+import { todayKey } from '../lib/dates'
 import { reminderLabel } from '../lib/reminders'
 import { repeatLabel } from './RepeatPicker'
 import { useDrag } from './dnd'
@@ -20,6 +21,8 @@ type Props = {
   task: Task
   /** True while the completion animation plays, before the task moves. */
   completing: boolean
+  /** Selected for bulk actions. */
+  selected?: boolean
   /** The reminder just came due: the row glows once or twice. */
   flash?: boolean
   /** The task just moved here: the row lands with a short highlight. */
@@ -30,6 +33,8 @@ type Props = {
   onStar: () => void
   onDue: (due: string | null) => void
   onOpen: () => void
+  onSelect?: (shiftKey: boolean) => void
+  onRemove?: () => void
   /** Alt+↑ / Alt+↓ reorder from the keyboard. */
   onMove?: (dir: -1 | 1) => void
 }
@@ -42,7 +47,7 @@ const MAX_TAGS = 2
  * and stretches over the whole pill, so the row is one click target without
  * nesting interactive elements.
  */
-export function TaskRow({ task, completing, flash, arrive, list, tags, onToggle, onStar, onDue, onOpen, onMove }: Props) {
+export function TaskRow({ task, completing, selected, flash, arrive, list, tags, onToggle, onStar, onDue, onOpen, onSelect, onRemove, onMove }: Props) {
   const done = task.done || completing
   const [picking, setPicking] = useState(false)
   const calRef = useRef<HTMLButtonElement>(null)
@@ -59,9 +64,9 @@ export function TaskRow({ task, completing, flash, arrive, list, tags, onToggle,
       data-flash={flash ? 'true' : undefined}
       data-arrive={arrive ? 'true' : undefined}
       onPointerDown={(e) => onPointerDown(e, task)}
-      className={`glass group relative flex min-h-[45px] items-center gap-[12px] rounded-full py-[6px] pr-[12px] pl-[15px] transition-[transform,box-shadow,opacity] duration-200 [-webkit-touch-callout:none] hover:-translate-y-px hover:shadow-[inset_0_1px_0_rgb(255_255_255/0.95),inset_0_0_0_0.5px_rgb(255_255_255/0.75),0_0_0_0.5px_rgb(16_24_40/0.08),0_14px_32px_-16px_rgb(16_24_40/0.5)] active:translate-y-0 active:scale-[0.995] ${
+      className={`glass row-hover-lift group relative flex min-h-[45px] items-center gap-[12px] rounded-full py-[6px] pr-[12px] pl-[15px] transition-[transform,box-shadow,opacity] duration-200 [-webkit-touch-callout:none] hover:shadow-[inset_0_1px_0_rgb(255_255_255/0.95),inset_0_0_0_0.5px_rgb(255_255_255/0.75),0_0_0_0.5px_rgb(16_24_40/0.08),0_14px_32px_-16px_rgb(16_24_40/0.5)] active:translate-y-0 active:scale-[0.995] ${
         task.done ? 'bg-paper/55' : ''
-      } ${dragging ? 'opacity-40' : ''}`}
+      } ${selected ? 'ring-2 ring-inbox' : ''} ${dragging ? 'opacity-40' : ''}`}
     >
       {dropPlace && (
         <span
@@ -78,7 +83,14 @@ export function TaskRow({ task, completing, flash, arrive, list, tags, onToggle,
 
       <button
         type="button"
-        onClick={onOpen}
+        onClick={(e) => {
+          if ((e.shiftKey || e.metaKey || e.ctrlKey) && onSelect) {
+            e.preventDefault()
+            onSelect(e.shiftKey)
+            return
+          }
+          onOpen()
+        }}
         onKeyDown={(e) => {
           if (e.key === ' ') {
             e.preventDefault()
@@ -86,11 +98,23 @@ export function TaskRow({ task, completing, flash, arrive, list, tags, onToggle,
           } else if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && onMove && !task.done) {
             e.preventDefault()
             onMove(e.key === 'ArrowUp' ? -1 : 1)
+          } else if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+            const k = e.key.toLowerCase()
+            if (k === 's') {
+              e.preventDefault()
+              onStar()
+            } else if (k === 't' && !task.done) {
+              e.preventDefault()
+              onDue(todayKey())
+            } else if ((e.key === 'Backspace' || e.key === 'Delete') && onRemove) {
+              e.preventDefault()
+              onRemove()
+            }
           }
         }}
         data-focus-key={`task-${task.id}`}
-        aria-keyshortcuts="Space Alt+ArrowUp Alt+ArrowDown"
-        aria-description="Enter opens details, Space completes, Alt plus arrow keys reorder"
+        aria-keyshortcuts="Space Alt+ArrowUp Alt+ArrowDown s t Delete"
+        aria-description="Enter opens details, Space completes, s stars, t moves to today, Delete removes, Alt plus arrow keys reorder"
         className="flex min-w-0 flex-1 items-center text-left outline-none before:absolute before:inset-0 before:rounded-full before:transition-shadow focus-visible:before:shadow-[0_0_0_2px_var(--color-inbox)]"
       >
         <span

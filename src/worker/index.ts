@@ -3,13 +3,13 @@ import { Hono } from 'hono'
 import { cleanReminders, deviceStatus, lastTick, publicKey, runTick, saveDevice, takeDue } from './push'
 import { readShare, saveShare } from './shares'
 import {
-  claimTelegramChallenge,
-  completeTelegramChallenge,
+  claimAuthChallenge,
+  completeAuthChallenge,
   createSession,
   deleteSession,
   ensureSchema,
-  isTelegramChallengePending,
-  startTelegramChallenge,
+  isAuthChallengePending,
+  startAuthChallenge,
   upsertUser,
   userForToken,
   verifyGoogle,
@@ -98,10 +98,36 @@ app.get('/api/config', (c) => {
   )
 })
 
-const TELEGRAM_RELAY_ORIGIN = 'https://tasky-ovgbgk.freebuff.site'
+const AUTH_RELAY_ORIGIN = 'https://tasky-ovgbgk.freebuff.site'
 
 function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
+}
+
+function authRelayShell(body: string): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Sign in to Nudge</title>
+<style>
+  body { margin:0; min-height:100vh; display:grid; place-items:center; background:#f2f6f9; color:#1c1d21; font:15px/1.5 system-ui,-apple-system,sans-serif; padding:24px; }
+  main { width:100%; max-width:380px; background:#fff; border:1px solid #e4e8ee; border-radius:20px; padding:28px 24px; box-shadow:0 16px 40px rgba(15,23,42,.08); text-align:center; }
+  h1 { margin:0 0 8px; font-size:20px; }
+  .note { margin:0 0 20px; color:#5a6270; font-size:14px; }
+  .note.ok { color:#15803d; font-weight:600; margin-bottom:0; }
+  .note.err { color:#b91c1c; margin-bottom:0; }
+  .widget { display:flex; justify-content:center; min-height:42px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Nudge</h1>
+  ${body}
+</main>
+</body>
+</html>`
 }
 
 function telegramLoginHtml(bot: string | null, state: string, pending: boolean): string {
@@ -144,51 +170,107 @@ function telegramLoginHtml(bot: string | null, state: string, pending: boolean):
              });
            }
          </script>`
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Sign in to Nudge</title>
-<style>
-  body { margin:0; min-height:100vh; display:grid; place-items:center; background:#f2f6f9; color:#1c1d21; font:15px/1.5 system-ui,-apple-system,sans-serif; padding:24px; }
-  main { width:100%; max-width:380px; background:#fff; border:1px solid #e4e8ee; border-radius:20px; padding:28px 24px; box-shadow:0 16px 40px rgba(15,23,42,.08); text-align:center; }
-  h1 { margin:0 0 8px; font-size:20px; }
-  .note { margin:0 0 20px; color:#5a6270; font-size:14px; }
-  .note.ok { color:#15803d; font-weight:600; margin-bottom:0; }
-  .note.err { color:#b91c1c; margin-bottom:0; }
-  .widget { display:flex; justify-content:center; min-height:42px; }
-</style>
-</head>
-<body>
-<main>
-  <h1>Nudge</h1>
-  ${body}
-</main>
-</body>
-</html>`
+  return authRelayShell(body)
 }
 
-app.post('/api/auth/telegram/start', async (c) => {
-  const bot = c.env.TELEGRAM_BOT_USERNAME?.replace(/^@/, '')
-  if (!c.env.TELEGRAM_BOT_TOKEN || !bot) return badRequest(c, 'Telegram sign-in is not set up.', 503)
+function googleLoginHtml(clientId: string | null, state: string, pending: boolean): string {
+  const safeStateJson = JSON.stringify(state).replace(/</g, '\\u003c')
+  const safeClientIdJson = JSON.stringify(clientId ?? '').replace(/</g, '\\u003c')
+  const body = !clientId
+    ? '<p class="note err">Google sign-in is not set up on this site.</p>'
+    : !pending
+      ? '<p class="note err">This sign-in link has expired or was already used. Start again from Nudge.</p>'
+      : `<p class="note" id="msg">Tap below to sign in to Nudge with Google.</p>
+         <div class="widget" id="g-btn"></div>
+         <script src="https://accounts.google.com/gsi/client?hl=en" async defer onload="initGoogle()"></script>
+         <script>
+           var STATE = ${safeStateJson};
+           var CLIENT_ID = ${safeClientIdJson};
+           function initGoogle() {
+             if (!window.google || !window.google.accounts) return;
+             window.google.accounts.id.initialize({
+               client_id: CLIENT_ID,
+               locale: 'en',
+               callback: function(response) {
+                 var msg = document.getElementById('msg');
+                 msg.className = 'note';
+                 msg.textContent = 'Finishing sign-in...';
+                 fetch('/api/auth/google/complete', {
+                   method: 'POST',
+                   headers: { 'content-type': 'application/json' },
+                   body: JSON.stringify({ state: STATE, credential: response.credential })
+                 }).then(function(r) {
+                   return r.json().then(function(b) { return { ok: r.ok, body: b }; });
+                 }).then(function(res) {
+                   if (!res.ok) throw new Error((res.body && res.body.error) || 'Could not sign in.');
+                   msg.className = 'note ok';
+                   msg.textContent = 'Signed in! Return to Nudge — you can close this tab.';
+                   var w = document.getElementById('g-btn');
+                   if (w) w.style.display = 'none';
+                 }).catch(function(err) {
+                   msg.className = 'note err';
+                   msg.textContent = err && err.message ? err.message : 'Could not sign in.';
+                 });
+               }
+             });
+             window.google.accounts.id.renderButton(document.getElementById('g-btn'), {
+               type: 'standard', theme: 'outline', size: 'large', shape: 'rectangular', text: 'signin_with', width: '260'
+             });
+           }
+         </script>`
+  return authRelayShell(body)
+}
+
+async function handleRelayStart(c: { env: Env; json: (body: unknown, status: number, headers?: Record<string, string>) => Response }, provider: 'telegram' | 'google') {
+  const ready =
+    provider === 'telegram'
+      ? Boolean(c.env.TELEGRAM_BOT_TOKEN && c.env.TELEGRAM_BOT_USERNAME?.replace(/^@/, ''))
+      : Boolean(c.env.GOOGLE_CLIENT_ID)
+  if (!ready) {
+    return badRequest(c, `${provider === 'telegram' ? 'Telegram' : 'Google'} sign-in is not set up.`, 503)
+  }
   try {
     await ensureSchema(c.env.DB)
-    const { state, claimSecret, expiresAt } = await startTelegramChallenge(c.env.DB)
+    const { state, claimSecret, expiresAt } = await startAuthChallenge(c.env.DB, provider)
     return c.json(
       {
         state,
         claimSecret,
         expiresAt,
-        loginUrl: `${TELEGRAM_RELAY_ORIGIN}/api/auth/telegram/login?state=${state}`,
+        loginUrl: `${AUTH_RELAY_ORIGIN}/api/auth/${provider}/login?state=${state}`,
       },
       200,
       PRIVATE,
     )
   } catch {
-    return badRequest(c, 'Could not start Telegram sign-in.', 500)
+    return badRequest(c, `Could not start ${provider === 'telegram' ? 'Telegram' : 'Google'} sign-in.`, 500)
   }
-})
+}
+
+async function handleRelayClaim(
+  c: { env: Env; req: { json: () => Promise<unknown> }; json: (body: unknown, status: number, headers?: Record<string, string>) => Response },
+  provider: 'telegram' | 'google',
+) {
+  let body: { state?: unknown; claimSecret?: unknown }
+  try {
+    body = (await c.req.json()) as typeof body
+  } catch {
+    return badRequest(c, 'Bad request.')
+  }
+  const state = typeof body.state === 'string' ? body.state : ''
+  const claimSecret = typeof body.claimSecret === 'string' ? body.claimSecret : ''
+  try {
+    await ensureSchema(c.env.DB)
+    const result = await claimAuthChallenge(c.env.DB, provider, state, claimSecret)
+    if (result === 'pending') return c.json({ status: 'pending' }, 200, PRIVATE)
+    return c.json({ status: 'ok', token: result.token, user: result.user }, 200, PRIVATE)
+  } catch (error) {
+    return badRequest(c, error instanceof Error ? error.message : 'Could not complete sign-in.', 401)
+  }
+}
+
+app.post('/api/auth/telegram/start', (c) => handleRelayStart(c, 'telegram'))
+app.post('/api/auth/google/start', (c) => handleRelayStart(c, 'google'))
 
 app.get('/api/auth/telegram/login', async (c) => {
   const bot = c.env.TELEGRAM_BOT_USERNAME?.replace(/^@/, '') ?? null
@@ -197,12 +279,27 @@ app.get('/api/auth/telegram/login', async (c) => {
   if (c.env.TELEGRAM_BOT_TOKEN && bot && state) {
     try {
       await ensureSchema(c.env.DB)
-      pending = await isTelegramChallengePending(c.env.DB, state)
+      pending = await isAuthChallengePending(c.env.DB, 'telegram', state)
     } catch {
       pending = false
     }
   }
   return c.html(telegramLoginHtml(c.env.TELEGRAM_BOT_TOKEN ? bot : null, state, pending), 200, PRIVATE)
+})
+
+app.get('/api/auth/google/login', async (c) => {
+  const clientId = c.env.GOOGLE_CLIENT_ID || null
+  const state = c.req.query('state') ?? ''
+  let pending = false
+  if (clientId && state) {
+    try {
+      await ensureSchema(c.env.DB)
+      pending = await isAuthChallengePending(c.env.DB, 'google', state)
+    } catch {
+      pending = false
+    }
+  }
+  return c.html(googleLoginHtml(clientId, state, pending), 200, PRIVATE)
 })
 
 app.post('/api/auth/telegram/complete', async (c) => {
@@ -218,31 +315,36 @@ app.post('/api/auth/telegram/complete', async (c) => {
   delete data.state
   try {
     await ensureSchema(c.env.DB)
-    await completeTelegramChallenge(c.env.DB, state, data, c.env.TELEGRAM_BOT_TOKEN)
+    await completeAuthChallenge(c.env.DB, 'telegram', state, () => verifyTelegram(data, c.env.TELEGRAM_BOT_TOKEN!))
     return c.json({ ok: true }, 200, PRIVATE)
   } catch (error) {
     return badRequest(c, error instanceof Error ? error.message : 'Could not sign in.', 401)
   }
 })
 
-app.post('/api/auth/telegram/claim', async (c) => {
-  let body: { state?: unknown; claimSecret?: unknown }
+app.post('/api/auth/google/complete', async (c) => {
+  if (!c.env.GOOGLE_CLIENT_ID) return badRequest(c, 'Google sign-in is not set up.', 503)
+  let state = ''
+  let credential = ''
   try {
-    body = (await c.req.json()) as typeof body
+    const body = (await c.req.json()) as { state?: unknown; credential?: unknown }
+    state = typeof body.state === 'string' ? body.state : ''
+    credential = typeof body.credential === 'string' ? body.credential : ''
   } catch {
     return badRequest(c, 'Bad request.')
   }
-  const state = typeof body.state === 'string' ? body.state : ''
-  const claimSecret = typeof body.claimSecret === 'string' ? body.claimSecret : ''
+  if (!credential) return badRequest(c, 'No Google credential.')
   try {
     await ensureSchema(c.env.DB)
-    const result = await claimTelegramChallenge(c.env.DB, state, claimSecret)
-    if (result === 'pending') return c.json({ status: 'pending' }, 200, PRIVATE)
-    return c.json({ status: 'ok', token: result.token, user: result.user }, 200, PRIVATE)
+    await completeAuthChallenge(c.env.DB, 'google', state, () => verifyGoogle(credential, c.env.GOOGLE_CLIENT_ID!))
+    return c.json({ ok: true }, 200, PRIVATE)
   } catch (error) {
-    return badRequest(c, error instanceof Error ? error.message : 'Could not complete Telegram sign-in.', 401)
+    return badRequest(c, error instanceof Error ? error.message : 'Could not sign in.', 401)
   }
 })
+
+app.post('/api/auth/telegram/claim', (c) => handleRelayClaim(c, 'telegram'))
+app.post('/api/auth/google/claim', (c) => handleRelayClaim(c, 'google'))
 
 app.post('/api/auth/telegram', async (c) => {
   if (!c.env.TELEGRAM_BOT_TOKEN) return badRequest(c, 'Telegram sign-in is not set up.', 503)

@@ -32,7 +32,7 @@ const MAX_PER_GROUP = 8
  */
 export function CommandPalette({ open, onClose, commands }: Props) {
   return (
-    <Modal open={open} onClose={onClose} label="Command palette" placement="top" width={600}>
+    <Modal open={open} onClose={onClose} label="Command palette" placement="top" width={600} instant>
       {open && <PaletteBody commands={commands} onClose={onClose} />}
     </Modal>
   )

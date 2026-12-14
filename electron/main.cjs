@@ -2,7 +2,7 @@
 // private tasky:// origin, so localStorage is stable between launches and the
 // app has no address bar, tabs or browser menus. Made by Kaleab Abduke.
 
-const { app, BrowserWindow, dialog, net, protocol, shell, Notification } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, net, protocol, shell, Notification } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
@@ -79,7 +79,13 @@ function createWindow() {
     // Keep the reminder timer at full speed while the window is behind another
     // window or minimised. Chromium otherwise slows timers in a hidden window
     // by about a second, so a reminder would show late.
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false },
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+      preload: path.join(__dirname, 'preload.cjs'),
+    },
   })
 
   // Links to the outside world open in the normal browser.
@@ -119,10 +125,19 @@ function createUpdaterLogger() {
 }
 
 function setupAutoUpdate(win) {
+  const sendStatus = (status, detail) => {
+    try {
+      const target = win && !win.isDestroyed() ? win : BrowserWindow.getAllWindows()[0]
+      if (target && !target.isDestroyed()) target.webContents.send('nudge:update-status', { status, detail })
+    } catch {}
+  }
+  ipcMain.handle('nudge:version', () => app.getVersion())
+
   let autoUpdater
   try {
     autoUpdater = require('electron-updater').autoUpdater
   } catch {
+    ipcMain.handle('nudge:check-updates', () => ({ status: 'unavailable' }))
     return
   }
   try {
@@ -135,6 +150,7 @@ function setupAutoUpdate(win) {
     // setFeedURL during an active check can leave clientPromise/provider undefined).
     autoUpdater.setFeedURL({ provider: 'github', ...UPDATE_REPO })
   } catch {
+    ipcMain.handle('nudge:check-updates', () => ({ status: 'unavailable' }))
     return
   }
 
@@ -142,16 +158,34 @@ function setupAutoUpdate(win) {
   let promptedVersion = null
   let promptOpen = false
 
-  const check = (force = false) => {
+  const check = async (force = false) => {
     // Packaged builds only (not `electron .` in development).
-    if (!app.isPackaged) return
+    if (!app.isPackaged) {
+      sendStatus('dev')
+      return { status: 'dev' }
+    }
     const now = Date.now()
-    if (!force && now - lastCheckAt < FOCUS_COOLDOWN_MS) return
+    if (!force && now - lastCheckAt < FOCUS_COOLDOWN_MS) return { status: 'throttled' }
     lastCheckAt = now
-    autoUpdater.checkForUpdates().catch(() => {})
+    sendStatus('checking')
+    try {
+      const res = await autoUpdater.checkForUpdates()
+      const next = res?.updateInfo?.version
+      if (!next || next === app.getVersion()) {
+        sendStatus('up-to-date', app.getVersion())
+        return { status: 'up-to-date', version: app.getVersion() }
+      }
+      return { status: 'available', version: next }
+    } catch (err) {
+      sendStatus('error', err?.message || 'Could not check for updates.')
+      return { status: 'error' }
+    }
   }
 
+  ipcMain.handle('nudge:check-updates', () => check(true))
+
   autoUpdater.on('update-available', (info) => {
+    sendStatus('downloading', info.version)
     try {
       const n = new Notification({
         title: 'Nudge update ready',
@@ -161,7 +195,12 @@ function setupAutoUpdate(win) {
     } catch {}
   })
 
+  autoUpdater.on('update-not-available', () => {
+    sendStatus('up-to-date', app.getVersion())
+  })
+
   autoUpdater.on('update-downloaded', (info) => {
+    sendStatus('ready', info.version)
     try {
       if (info.version === app.getVersion()) return
       if (promptOpen || promptedVersion === info.version) return
@@ -193,16 +232,22 @@ function setupAutoUpdate(win) {
 
   autoUpdater.on('error', (err) => {
     autoUpdater.logger?.warn?.(err?.message || String(err))
+    sendStatus('error', err?.message || 'Update error')
   })
 
-  app.on('browser-window-focus', () => check(false))
+  app.on('browser-window-focus', () => void check(false))
   // First check shortly after start (when the window is up), then every 4h,
   // and again on focus (throttled to 15m, covers returning online).
-  setTimeout(() => check(true), 8000)
-  setInterval(() => check(true), CHECK_INTERVAL_MS)
+  setTimeout(() => void check(true), 8000)
+  setInterval(() => void check(true), CHECK_INTERVAL_MS)
 }
 
 app.whenReady().then(() => {
+  app.setAboutPanelOptions?.({
+    applicationName: 'Nudge',
+    applicationVersion: app.getVersion(),
+    credits: 'Made by Kaleab Abduke',
+  })
   protocol.handle('tasky', (request) => {
     if (request.method !== 'GET') return new Response('Method not allowed', { status: 405 })
     return handleAppRequest(request)

@@ -1,6 +1,6 @@
 // Nudge's service worker. It caches the app shell so the installed app opens
 // fast and keeps working offline. Bump CACHE when the shell files change.
-const CACHE = 'tasky-shell-v8'
+const CACHE = 'tasky-shell-v9'
 const SHELL = [
   '/',
   '/manifest.webmanifest',
@@ -32,7 +32,7 @@ self.addEventListener('fetch', (event) => {
   const request = event.request
   if (request.method !== 'GET') return
   const url = new URL(request.url)
-  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/') || url.pathname === '/version.json') return
 
   // Pages: try the network, fall back to the cached shell when offline.
   if (request.mode === 'navigate') {

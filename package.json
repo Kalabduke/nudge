@@ -1,9 +1,10 @@
 {
   "name": "nudge",
   "private": true,
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Nudge — a calm to-do list with smart lists, due dates, tags and reminders.",
   "author": "Kaleab Abduke",
+  "desktopName": "nudge.desktop",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
@@ -11,10 +12,11 @@
     "build": "vite build && node scripts/postbuild.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
+    "test": "node --experimental-sqlite --test tests/nudge.test.mjs",
     "appimage": "vite build && node scripts/postbuild.mjs && electron-builder --linux AppImage",
     "windows": "vite build && node scripts/postbuild.mjs && electron-builder --win nsis",
     "android:sync": "vite build && node scripts/postbuild.mjs && cap sync android",
-    "apk": "vite build && node scripts/postbuild.mjs && cap sync android && cd android && ./gradlew assembleRelease && cd .. && cp android/app/build/outputs/apk/release/app-release.apk release/Nudge-1.0-android.apk",
+    "apk": "vite build && node scripts/postbuild.mjs && cap sync android && cd android && ./gradlew assembleRelease && cd .. && cp android/app/build/outputs/apk/release/app-release.apk release/Nudge-0.3.0-android.apk",
     "release": "node scripts/publish-update.mjs"
   },
   "dependencies": {
@@ -49,7 +51,7 @@
   "build": {
     "appId": "app.tasky.desktop",
     "productName": "Nudge",
-    "asar": false,
+    "asar": true,
     "files": [
       "electron/**",
       "dist/client/**",
@@ -66,6 +68,7 @@
       ],
       "category": "Utility",
       "icon": "public/icons/icon-512.png",
+      "syncDesktopName": true,
       "artifactName": "Nudge-${version}-${arch}.${ext}"
     },
     "win": {
@@ -73,7 +76,6 @@
         "nsis"
       ],
       "icon": "build/icon.ico",
-      "signAndEditExecutable": false,
       "artifactName": "Nudge-Setup-${version}.${ext}"
     },
     "nsis": {

@@ -15,13 +15,36 @@ type Props = {
   width?: number
   /** Where the panel sits: near the top (command palette) or centred. */
   placement?: 'top' | 'center'
+  /** Skip entrance/exit animation for high-frequency keyboard overlays (e.g. Command Palette). */
+  instant?: boolean
   className?: string
 }
 
 /** Centred dialog over a soft scrim. Focus is trapped; Escape or a scrim click closes it. */
-export function Modal({ open, onClose, label, children, width = 560, placement = 'center', className = '' }: Props) {
+export function Modal({ open, onClose, label, children, width = 560, placement = 'center', instant = false, className = '' }: Props) {
   const ref = useRef<HTMLDivElement>(null)
   useOverlay(ref, { open, onClose })
+
+  if (instant) {
+    if (!open) return null
+    return createPortal(
+      <div className={`fixed inset-0 z-[70] flex justify-center px-3 ${placement === 'top' ? 'items-start pt-[12vh]' : 'items-center py-6'}`}>
+        <div className="absolute inset-0 bg-[#0b1d24]/30 backdrop-blur-[2px]" onClick={onClose} />
+        <div
+          ref={ref}
+          role="dialog"
+          aria-modal="true"
+          aria-label={label}
+          tabIndex={-1}
+          className={`glass-sheet relative flex max-h-[min(640px,80dvh)] w-full flex-col overflow-hidden rounded-[22px] outline-none ${className}`}
+          style={{ maxWidth: width }}
+        >
+          {children}
+        </div>
+      </div>,
+      document.body,
+    )
+  }
 
   return createPortal(
     <AnimatePresence>
@@ -43,9 +66,9 @@ export function Modal({ open, onClose, label, children, width = 560, placement =
             aria-modal="true"
             aria-label={label}
             tabIndex={-1}
-            initial={{ opacity: 0, scale: 0.96, y: -8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: -4, transition: { duration: 0.14 } }}
+            initial={{ opacity: 0, transform: 'translateY(-8px) scale(0.96)' }}
+            animate={{ opacity: 1, transform: 'translateY(0px) scale(1)' }}
+            exit={{ opacity: 0, transform: 'translateY(-4px) scale(0.97)', transition: { duration: 0.14 } }}
             transition={SPRING.pop}
             className={`glass-sheet relative flex max-h-[min(640px,80dvh)] w-full flex-col overflow-hidden rounded-[22px] outline-none ${className}`}
             style={{ maxWidth: width }}

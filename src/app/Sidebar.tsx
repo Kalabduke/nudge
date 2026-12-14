@@ -113,17 +113,17 @@ export function Sidebar(props: Props) {
         </div>
 
         <ul className="flex flex-col gap-px">
-          <AnimatePresence initial={false}>
+          <AnimatePresence initial={false} mode="popLayout">
             {lists.map((l) => {
               const v: View = { kind: 'list', id: l.id }
               return (
                 <motion.li
                   key={l.id}
-                  layout
-                  initial={{ opacity: 0, height: 0 }}
-                  animate={{ opacity: 1, height: 'auto' }}
-                  exit={{ opacity: 0, height: 0 }}
-                  transition={{ duration: 0.22, ease: [0.2, 0.8, 0.2, 1] }}
+                  layout="position"
+                  initial={{ opacity: 0, transform: 'translateX(-8px)' }}
+                  animate={{ opacity: 1, transform: 'translateX(0px)' }}
+                  exit={{ opacity: 0, transform: 'translateX(-8px)' }}
+                  transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
                 >
                   <UserListItem
                     list={l}

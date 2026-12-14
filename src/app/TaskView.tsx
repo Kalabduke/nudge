@@ -1,4 +1,4 @@
-import { ChevronDown } from 'lucide-react'
+import { CalendarCheck2, ChevronDown } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useMemo, useRef, useState } from 'react'
 
@@ -17,6 +17,7 @@ type Props = {
   open: Task[]
   done: Task[]
   completing: Set<string>
+  selectedIds?: Set<string>
   lists: TaskList[]
   tags: Tag[]
   /** Show the list name on rows (smart lists and search, not inside a list). */
@@ -30,13 +31,20 @@ type Props = {
   onStar: (task: Task) => void
   onDue: (task: Task, due: string | null) => void
   onOpen: (task: Task) => void
+  onSelect?: (task: Task, shiftKey: boolean) => void
+  onRemove?: (task: Task) => void
   onMove: (task: Task, dir: -1 | 1, siblings: Task[]) => void
+  onRescheduleOverdue?: () => void
 }
 
 export const rowMotion = {
-  initial: { opacity: 0, y: 10, scale: 0.98 },
-  animate: { opacity: 1, y: 0, scale: 1 },
-  exit: { opacity: 0, height: 0, marginBottom: 0, scale: 0.97, transition: { duration: 0.28, ease: [0.4, 0, 0.2, 1] as const } },
+  initial: { opacity: 0, transform: 'translateY(10px) scale(0.98)' },
+  animate: { opacity: 1, transform: 'translateY(0px) scale(1)' },
+  exit: {
+    opacity: 0,
+    transform: 'translateY(-4px) scale(0.97)',
+    transition: { duration: 0.16, ease: [0.23, 1, 0.32, 1] as const },
+  },
 }
 
 /** Group open tasks by due-date bucket, sorted by due date then manual order. */
@@ -50,7 +58,26 @@ export function groupOpen(open: Task[]) {
 }
 
 /** Open tasks grouped by due date, then a collapsible Completed group. */
-export function TaskView({ open, done, completing, lists, tags, showList, flashId, arrivedId, empty, onToggle, onStar, onDue, onOpen, onMove }: Props) {
+export function TaskView({
+  open,
+  done,
+  completing,
+  selectedIds,
+  lists,
+  tags,
+  showList,
+  flashId,
+  arrivedId,
+  empty,
+  onToggle,
+  onStar,
+  onDue,
+  onOpen,
+  onSelect,
+  onRemove,
+  onMove,
+  onRescheduleOverdue,
+}: Props) {
   const [showDone, setShowDone] = useState(false)
   const mountedAt = useRef(Date.now())
 
@@ -59,8 +86,8 @@ export function TaskView({ open, done, completing, lists, tags, showList, flashI
 
   let index = 0
   const delay = () => {
-    const i = index++
-    return Date.now() - mountedAt.current < 800 ? 0.12 + i * 0.05 : 0
+    const i = Math.min(index++, 6)
+    return Date.now() - mountedAt.current < 800 ? 0.06 + i * 0.035 : 0
   }
 
   const row = (t: Task, siblings: Task[]) => (
@@ -75,6 +102,7 @@ export function TaskView({ open, done, completing, lists, tags, showList, flashI
       <TaskRow
         task={t}
         completing={completing.has(t.id)}
+        selected={selectedIds?.has(t.id)}
         flash={flashId === t.id}
         arrive={arrivedId === t.id}
         list={showList ? lists.find((l) => l.id === t.listId) : undefined}
@@ -83,6 +111,8 @@ export function TaskView({ open, done, completing, lists, tags, showList, flashI
         onStar={() => onStar(t)}
         onDue={(d) => onDue(t, d)}
         onOpen={() => onOpen(t)}
+        onSelect={onSelect ? (shiftKey) => onSelect(t, shiftKey) : undefined}
+        onRemove={onRemove ? () => onRemove(t) : undefined}
         onMove={(dir) => onMove(t, dir, siblings)}
       />
     </motion.li>
@@ -103,11 +133,24 @@ export function TaskView({ open, done, completing, lists, tags, showList, flashI
             animate={{ opacity: 1 }}
             exit={{ opacity: 0, transition: { duration: 0.2 } }}
           >
-            <SectionLabel>
-              <span className={g.bucket === 'overdue' ? 'text-[#ffd6d6]' : undefined}>{GROUP_LABELS[g.bucket]}</span>
-            </SectionLabel>
+            <div className="flex items-center justify-between gap-2">
+              <SectionLabel>
+                <span className={g.bucket === 'overdue' ? 'text-[#ffd6d6]' : undefined}>{GROUP_LABELS[g.bucket]}</span>
+              </SectionLabel>
+              {g.bucket === 'overdue' && onRescheduleOverdue && (
+                <button
+                  type="button"
+                  onClick={onRescheduleOverdue}
+                  className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-white/18 px-2.5 py-1 text-[12px] font-semibold text-white backdrop-blur-sm transition-colors hover:bg-white/28 focus-visible:outline-2 focus-visible:outline-white"
+                >
+                  <CalendarCheck2 size={13} aria-hidden /> Move to Today
+                </button>
+              )}
+            </div>
             <ul>
-              <AnimatePresence initial={false}>{g.tasks.map((t) => row(t, g.tasks))}</AnimatePresence>
+              <AnimatePresence initial={false} mode="popLayout">
+                {g.tasks.map((t) => row(t, g.tasks))}
+              </AnimatePresence>
             </ul>
           </motion.section>
         ))}
@@ -127,7 +170,9 @@ export function TaskView({ open, done, completing, lists, tags, showList, flashI
             </button>
           </SectionLabel>
           <ul>
-            <AnimatePresence initial={false}>{showDone && doneSorted.map((t) => row(t, doneSorted))}</AnimatePresence>
+            <AnimatePresence initial={false} mode="popLayout">
+              {showDone && doneSorted.map((t) => row(t, doneSorted))}
+            </AnimatePresence>
           </ul>
         </motion.section>
       )}

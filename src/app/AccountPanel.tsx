@@ -3,14 +3,14 @@ import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '../components/Button'
 import {
-  claimTelegramLogin,
+  claimBrowserLogin,
   isProductionOrigin,
   signInWithGoogle,
   signInWithTelegram,
-  startTelegramLogin,
+  startBrowserLogin,
   type AccountUser,
+  type AuthRelayChallenge,
   type ServerConfig,
-  type TelegramLoginChallenge,
 } from '../lib/account'
 
 type Props = {
@@ -39,43 +39,43 @@ declare global {
 
 /** Account section: sign in with Telegram or Google, sync, sign out. */
 export function AccountPanel({ user, config, status, onSignedIn, onSignOut, onSyncNow, syncError }: Props) {
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState<AccountUser['provider'] | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [relay, setRelay] = useState<TelegramLoginChallenge | null>(null)
+  const [relay, setRelay] = useState<AuthRelayChallenge | null>(null)
   const telegramRef = useRef<HTMLDivElement>(null)
   const googleRef = useRef<HTMLDivElement>(null)
-  const inlineTelegram = isProductionOrigin()
+  const inlineAuth = isProductionOrigin()
 
   const loginTelegram = async (data: Record<string, unknown>) => {
-    setBusy(true)
+    setBusy('telegram')
     setError(null)
     try {
       onSignedIn(await signInWithTelegram(data))
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not sign in with Telegram.')
     } finally {
-      setBusy(false)
+      setBusy(null)
     }
   }
 
-  const startRelayLogin = async () => {
-    setBusy(true)
+  const startRelayLogin = async (provider: AccountUser['provider']) => {
+    setBusy(provider)
     setError(null)
     try {
-      const challenge = await startTelegramLogin()
+      const challenge = await startBrowserLogin(provider)
       setRelay(challenge)
       window.open(challenge.loginUrl, '_blank', 'noopener,noreferrer')
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not start Telegram sign-in.')
+      setError(e instanceof Error ? e.message : `Could not start ${provider === 'telegram' ? 'Telegram' : 'Google'} sign-in.`)
     } finally {
-      setBusy(false)
+      setBusy(null)
     }
   }
 
-  // Telegram's widget validates location.origin against the BotFather domain, so it
-  // only renders inline on the production origin. Other origins use the browser relay.
+  // Both providers validate location.origin against the production domain, so inline
+  // widgets only render on the production origin. Other origins use the browser relay.
   useEffect(() => {
-    if (user || !config?.telegramBot || !inlineTelegram || !telegramRef.current) return
+    if (user || !config?.telegramBot || !inlineAuth || !telegramRef.current) return
     const container = telegramRef.current
     container.replaceChildren()
     ;(window as Window & { onTaskyTelegram?: (data: Record<string, unknown>) => void }).onTaskyTelegram = (data) => void loginTelegram(data)
@@ -91,7 +91,44 @@ export function AccountPanel({ user, config, status, onSignedIn, onSignOut, onSy
     container.appendChild(script)
     return () => container.replaceChildren()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, config?.telegramBot, inlineTelegram])
+  }, [user, config?.telegramBot, inlineAuth])
+
+  useEffect(() => {
+    if (user || !config?.googleClientId || !inlineAuth || !googleRef.current) return
+    const container = googleRef.current
+    let cancelled = false
+
+    const render = () => {
+      if (cancelled || !window.google || !container) return
+      window.google.accounts.id.initialize({
+        client_id: config.googleClientId!,
+        locale: 'en',
+        callback: (response) => {
+          setBusy('google')
+          setError(null)
+          signInWithGoogle(response.credential)
+            .then(onSignedIn)
+            .catch((e: unknown) => setError(e instanceof Error ? e.message : 'Could not sign in with Google.'))
+            .finally(() => setBusy(null))
+        },
+      })
+      window.google.accounts.id.renderButton(container, { type: 'standard', theme: 'outline', size: 'large', shape: 'rectangular', text: 'signin_with', width: '260' })
+    }
+
+    if (window.google) render()
+    else {
+      const script = document.createElement('script')
+      script.src = 'https://accounts.google.com/gsi/client?hl=en'
+      script.async = true
+      script.onload = render
+      document.head.appendChild(script)
+    }
+    return () => {
+      cancelled = true
+      container.replaceChildren()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, config?.googleClientId, inlineAuth])
 
   // Poll the browser relay challenge until the user finishes signing in or cancels.
   useEffect(() => {
@@ -102,12 +139,12 @@ export function AccountPanel({ user, config, status, onSignedIn, onSignOut, onSy
       if (stopped || inFlight) return
       if (Date.now() >= relay.expiresAt) {
         setRelay(null)
-        setError('Telegram sign-in expired. Please try again.')
+        setError('Sign-in expired. Please try again.')
         return
       }
       inFlight = true
       try {
-        const result = await claimTelegramLogin(relay.state, relay.claimSecret)
+        const result = await claimBrowserLogin(relay.provider, relay.state, relay.claimSecret)
         if (!stopped && result.status === 'ok') {
           setRelay(null)
           onSignedIn(result.user)
@@ -115,7 +152,7 @@ export function AccountPanel({ user, config, status, onSignedIn, onSignOut, onSy
       } catch (e) {
         if (!stopped) {
           setRelay(null)
-          setError(e instanceof Error ? e.message : 'Could not sign in with Telegram.')
+          setError(e instanceof Error ? e.message : 'Could not complete sign-in.')
         }
       } finally {
         inFlight = false
@@ -132,46 +169,6 @@ export function AccountPanel({ user, config, status, onSignedIn, onSignOut, onSy
       document.removeEventListener('visibilitychange', onWake)
     }
   }, [relay, user, onSignedIn])
-
-  // Google Identity Services draws its own button too.
-  useEffect(() => {
-    if (user || !config?.googleClientId || !googleRef.current) return
-    const container = googleRef.current
-    let cancelled = false
-
-    const render = () => {
-      if (cancelled || !window.google || !container) return
-      window.google.accounts.id.initialize({
-        client_id: config.googleClientId!,
-        // Keep the button in English, like the rest of the app.
-        locale: 'en',
-        callback: (response) => {
-          setBusy(true)
-          setError(null)
-          signInWithGoogle(response.credential)
-            .then(onSignedIn)
-            .catch((e: unknown) => setError(e instanceof Error ? e.message : 'Could not sign in with Google.'))
-            .finally(() => setBusy(false))
-        },
-      })
-      window.google.accounts.id.renderButton(container, { type: 'standard', theme: 'outline', size: 'large', shape: 'rectangular', text: 'signin_with', width: '260' })
-    }
-
-    if (window.google) render()
-    else {
-      const script = document.createElement('script')
-      // `hl=en` pins the button's language; the rest of the app is English.
-      script.src = 'https://accounts.google.com/gsi/client?hl=en'
-      script.async = true
-      script.onload = render
-      document.head.appendChild(script)
-    }
-    return () => {
-      cancelled = true
-      container.replaceChildren()
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, config?.googleClientId])
 
   if (user) {
     return (
@@ -227,25 +224,12 @@ export function AccountPanel({ user, config, status, onSignedIn, onSignOut, onSy
         {config?.telegramBot && (
           <div>
             <p className="mb-1.5 text-[13px] font-semibold text-ink-2">Telegram</p>
-            {inlineTelegram ? (
+            {inlineAuth ? (
               <div ref={telegramRef} className="min-h-10" />
-            ) : relay ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <a
-                  href={relay.loginUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex h-9 items-center gap-1.5 rounded-[12px] border border-line bg-surface px-3 text-[13.5px] font-medium text-ink hover:bg-hover"
-                >
-                  <ExternalLink size={14} /> Open Telegram sign-in
-                </a>
-                <Button size="sm" variant="ghost" onClick={() => setRelay(null)}>
-                  Cancel
-                </Button>
-                <p className="w-full text-[12.5px] text-muted">Finish signing in in your browser, then return here.</p>
-              </div>
+            ) : relay?.provider === 'telegram' ? (
+              <RelayWaiting loginUrl={relay.loginUrl} label="Telegram" onCancel={() => setRelay(null)} />
             ) : (
-              <Button size="sm" variant="secondary" loading={busy} onClick={() => void startRelayLogin()}>
+              <Button size="sm" variant="secondary" loading={busy === 'telegram'} disabled={!!busy || !!relay} onClick={() => void startRelayLogin('telegram')}>
                 <ExternalLink size={14} /> Sign in with Telegram
               </Button>
             )}
@@ -254,7 +238,15 @@ export function AccountPanel({ user, config, status, onSignedIn, onSignOut, onSy
         {config?.googleClientId && (
           <div>
             <p className="mb-1.5 text-[13px] font-semibold text-ink-2">Google</p>
-            <div ref={googleRef} className="min-h-10" />
+            {inlineAuth ? (
+              <div ref={googleRef} className="min-h-10" />
+            ) : relay?.provider === 'google' ? (
+              <RelayWaiting loginUrl={relay.loginUrl} label="Google" onCancel={() => setRelay(null)} />
+            ) : (
+              <Button size="sm" variant="secondary" loading={busy === 'google'} disabled={!!busy || !!relay} onClick={() => void startRelayLogin('google')}>
+                <ExternalLink size={14} /> Sign in with Google
+              </Button>
+            )}
           </div>
         )}
       </div>
@@ -264,6 +256,25 @@ export function AccountPanel({ user, config, status, onSignedIn, onSignOut, onSy
           {error}
         </p>
       )}
+    </div>
+  )
+}
+
+function RelayWaiting({ loginUrl, label, onCancel }: { loginUrl: string; label: string; onCancel: () => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <a
+        href={loginUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="inline-flex h-9 items-center gap-1.5 rounded-[12px] border border-line bg-surface px-3 text-[13.5px] font-medium text-ink hover:bg-hover"
+      >
+        <ExternalLink size={14} /> Open {label} sign-in
+      </a>
+      <Button size="sm" variant="ghost" onClick={onCancel}>
+        Cancel
+      </Button>
+      <p className="w-full text-[12.5px] text-muted">Finish signing in in your browser, then return here.</p>
     </div>
   )
 }

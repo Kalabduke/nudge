@@ -349,13 +349,20 @@
   animation: row-arrive 340ms var(--ease-out-soft);
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .row-hover-lift:hover {
+    transform: translateY(-1px);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    transition-property: opacity, color, background-color, border-color, box-shadow !important;
+    transition-duration: 150ms !important;
     transition-delay: 0ms !important;
   }
 }

@@ -108,16 +108,18 @@ export async function signInWithTelegram(data: Record<string, unknown>): Promise
   return answer.user
 }
 
-export type TelegramLoginChallenge = {
+export type AuthRelayChallenge = {
+  provider: AccountUser['provider']
   state: string
   claimSecret: string
   loginUrl: string
   expiresAt: number
 }
 
-export async function startTelegramLogin(): Promise<TelegramLoginChallenge> {
+export async function startBrowserLogin(provider: AccountUser['provider']): Promise<AuthRelayChallenge> {
   try {
-    return await request<TelegramLoginChallenge>('/api/auth/telegram/start', { method: 'POST' })
+    const res = await request<Omit<AuthRelayChallenge, 'provider'>>(`/api/auth/${provider}/start`, { method: 'POST' })
+    return { provider, ...res }
   } catch (error) {
     if ((error as { status?: number }).status === 404) {
       throw new Error('Redeploy tasky-ovgbgk.freebuff.site first, or sign in there in your browser.')
@@ -126,11 +128,12 @@ export async function startTelegramLogin(): Promise<TelegramLoginChallenge> {
   }
 }
 
-export async function claimTelegramLogin(
+export async function claimBrowserLogin(
+  provider: AccountUser['provider'],
   state: string,
   claimSecret: string,
 ): Promise<{ status: 'pending' } | { status: 'ok'; user: AccountUser }> {
-  const answer = await request<{ status: 'pending' } | { status: 'ok'; token: string; user: AccountUser }>('/api/auth/telegram/claim', {
+  const answer = await request<{ status: 'pending' } | { status: 'ok'; token: string; user: AccountUser }>(`/api/auth/${provider}/claim`, {
     method: 'POST',
     body: JSON.stringify({ state, claimSecret }),
   })
