@@ -291,3 +291,53 @@ test('worker security: CORS, push SSRF/deviceSecret, Telegram & Google relays, s
     globalThis.fetch = origFetch
   }
 })
+
+test('mergeStates preserves new tasks from both devices and honors deletions', async () => {
+  const { mergeStates } = await loadTsModule('src/lib/sync.ts')
+  const prefs = { scene: 'dusk', font: 'nunito', accent: 'blue', calendar: 'gregory', background: 'scene', theme: 'system' }
+  const makeTask = (id, title, extra = {}) => ({
+    id,
+    title,
+    notes: '',
+    done: false,
+    starred: false,
+    due: null,
+    listId: null,
+    priority: 0,
+    tags: [],
+    subtasks: [],
+    repeat: null,
+    remindAt: null,
+    order: 1,
+    nextId: null,
+    createdAt: 1,
+    completedAt: null,
+    ...extra,
+  })
+
+  const base = {
+    tasks: [makeTask('t1', 'Shared'), makeTask('t2', 'Delete me on remote')],
+    lists: [],
+    tags: [],
+    prefs,
+  }
+  const local = {
+    tasks: [makeTask('t1', 'Shared'), makeTask('t2', 'Delete me on remote'), makeTask('t3', 'Created offline on iOS')],
+    lists: [],
+    tags: [],
+    prefs,
+  }
+  const remote = {
+    tasks: [makeTask('t1', 'Shared', { starred: true }), makeTask('t4', 'Created on desktop')],
+    lists: [],
+    tags: [],
+    prefs,
+  }
+
+  const merged = mergeStates(base, local, remote)
+  assert.deepEqual(
+    merged.tasks.map((t) => t.id),
+    ['t1', 't4', 't3'],
+  )
+  assert.equal(merged.tasks[0].starred, true)
+})

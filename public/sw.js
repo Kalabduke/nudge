@@ -1,6 +1,6 @@
 // Nudge's service worker. It caches the app shell so the installed app opens
 // fast and keeps working offline. Bump CACHE when the shell files change.
-const CACHE = 'tasky-shell-v9'
+const CACHE = 'tasky-shell-v10'
 const SHELL = [
   '/',
   '/manifest.webmanifest',

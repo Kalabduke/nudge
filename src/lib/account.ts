@@ -69,7 +69,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (init?.body) headers['content-type'] = 'application/json'
   if (token) headers.authorization = `Bearer ${token}`
 
-  const response = await fetch(`${apiBase()}${path}`, { ...init, headers })
+  const response = await fetch(`${apiBase()}${path}`, { cache: 'no-store', ...init, headers })
   let body: { error?: string } & Record<string, unknown> = {}
   try {
     body = await response.json()

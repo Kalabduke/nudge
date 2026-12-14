@@ -52,6 +52,7 @@ import { nextReminderAt, reminderBody, showWebNotification, syncReminders } from
 import { readReminderActions } from './lib/reminderActions'
 import { readShared, sendLink, shareList, sharedCodeFromPath } from './lib/share'
 import { searchTasks } from './lib/search'
+import { loadSyncSnapshot, mergeStates, saveSyncSnapshot, syncKey, type SyncSnapshot } from './lib/sync'
 import { useNewVersion } from './lib/version'
 import { syncWidget } from './lib/widget'
 import { applyTheme } from './lib/theme'
@@ -60,11 +61,7 @@ type DateFilter = (typeof DATE_FILTERS)[number]['id']
 
 const COMPLETE_DELAY = 650
 const TOAST_MS = 4500
-
-/** Everything that syncs, as one string to compare before and after a push. */
-function syncKey(state: State, photo: string | null): string {
-  return JSON.stringify([state.tasks, state.lists, state.tags, state.prefs, photo])
-}
+const SYNC_POLL_MS = 8000
 
 const FIRED_KEY = 'tasky:fired'
 
@@ -145,8 +142,12 @@ export function App() {
   const [accountConfig, setAccountConfig] = useState<ServerConfig | null>(null)
   const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error' | 'offline'>('idle')
   const [syncError, setSyncError] = useState<string | null>(null)
-  const pushedKey = useRef('')
-  const lastServerAt = useRef(0)
+  const syncBase = useRef<SyncSnapshot | null | undefined>(undefined)
+  if (syncBase.current === undefined) syncBase.current = loadSyncSnapshot()
+  const stateRef = useRef(state)
+  stateRef.current = state
+  const lastPullAt = useRef(0)
+  const syncQueue = useRef<Promise<unknown>>(Promise.resolve())
   const searchRef = useRef<HTMLInputElement>(null)
   const addRef = useRef<HTMLInputElement>(null)
   const timers = useRef(new Map<string, number>())
@@ -539,20 +540,80 @@ export function App() {
   // ---- Account and sync -------------------------------------------------------------
   // The account holds tasks, lists, tags and settings. The background picture
   // stays on the device that has it, so a sync never replaces it.
-  const applyRemote = useCallback(
-    (json: string, updatedAt: number) => {
-      const parsed = parseImport(json)
-      actions.replace(parsed.state)
-      pushedKey.current = syncKey(parsed.state, null)
-      lastServerAt.current = updatedAt
-    },
-    [actions],
-  )
+  const runSync = useCallback(<T,>(task: () => Promise<T>): Promise<T> => {
+    const next = syncQueue.current.then(task, task)
+    syncQueue.current = next.catch(() => {})
+    return next
+  }, [])
 
-  /** The body of a sync: tasks, lists, tags and settings, with no picture in it. */
-  const syncPayload = useCallback(async () => {
-    return { json: exportJson(state, null), key: syncKey(state, null) }
-  }, [state])
+  const recordSnapshot = useCallback((syncedState: State, updatedAt: number, revision: number) => {
+    const snap: SyncSnapshot = { key: syncKey(syncedState), updatedAt, revision, state: syncedState }
+    syncBase.current = snap
+    saveSyncSnapshot(snap)
+    lastPullAt.current = Date.now()
+  }, [])
+
+  const pullFromServer = useCallback(
+    async (quiet: boolean): Promise<'pulled' | 'merged' | 'noop' | 'pushed'> => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        if (!quiet) setSyncStatus('offline')
+        return 'noop'
+      }
+      const remote = await fetchRemote()
+      lastPullAt.current = Date.now()
+      const local = stateRef.current
+      const base = syncBase.current ?? null
+
+      if (!remote) {
+        const saved = await pushRemote(exportJson(local, null))
+        recordSnapshot(local, saved.updatedAt, saved.revision)
+        setSyncError(null)
+        setSyncStatus('synced')
+        return 'pushed'
+      }
+
+      const serverChanged = !base || remote.revision !== base.revision || remote.updatedAt > base.updatedAt
+      const localDirty = base !== null && syncKey(local) !== base.key
+
+      if (!serverChanged && !localDirty) {
+        setSyncError(null)
+        setSyncStatus('synced')
+        return 'noop'
+      }
+
+      if (!serverChanged && localDirty) {
+        const saved = await pushRemote(exportJson(local, null))
+        recordSnapshot(local, saved.updatedAt, saved.revision)
+        setSyncError(null)
+        setSyncStatus('synced')
+        return 'pushed'
+      }
+
+      const remoteState = parseImport(remote.json).state
+      if (!localDirty) {
+        actions.replace(remoteState)
+        recordSnapshot(remoteState, remote.updatedAt, remote.revision)
+        setSyncError(null)
+        setSyncStatus('synced')
+        return 'pulled'
+      }
+
+      const merged = mergeStates(base.state, local, remoteState)
+      actions.replace(merged)
+      if (syncKey(merged) === syncKey(remoteState)) {
+        recordSnapshot(remoteState, remote.updatedAt, remote.revision)
+        setSyncError(null)
+        setSyncStatus('synced')
+        return 'merged'
+      }
+      const saved = await pushRemote(exportJson(merged, null))
+      recordSnapshot(merged, saved.updatedAt, saved.revision)
+      setSyncError(null)
+      setSyncStatus('synced')
+      return 'merged'
+    },
+    [actions, recordSnapshot],
+  )
 
   const signedIn = useCallback(
     async (user: AccountUser) => {
@@ -560,33 +621,37 @@ export function App() {
       setSyncStatus('syncing')
       setSyncError(null)
       try {
-        const remote = await fetchRemote()
-        if (remote) {
-          applyRemote(remote.json, remote.updatedAt)
-          notify(
-            <>
-              Signed in as <span className="font-semibold">{user.name}</span>. Your tasks are loaded.
-            </>,
-          )
-        } else {
-          const payload = await syncPayload()
-          const saved = await pushRemote(payload.json)
-          pushedKey.current = payload.key
-          lastServerAt.current = saved.updatedAt
-          notify(
-            <>
-              Signed in as <span className="font-semibold">{user.name}</span>. This device's tasks are saved.
-            </>,
-          )
-        }
-        setSyncStatus('synced')
+        await runSync(async () => {
+          const remote = await fetchRemote()
+          lastPullAt.current = Date.now()
+          if (remote) {
+            const remoteState = parseImport(remote.json).state
+            actions.replace(remoteState)
+            recordSnapshot(remoteState, remote.updatedAt, remote.revision)
+            notify(
+              <>
+                Signed in as <span className="font-semibold">{user.name}</span>. Your tasks are loaded.
+              </>,
+            )
+          } else {
+            const local = stateRef.current
+            const saved = await pushRemote(exportJson(local, null))
+            recordSnapshot(local, saved.updatedAt, saved.revision)
+            notify(
+              <>
+                Signed in as <span className="font-semibold">{user.name}</span>. This device's tasks are saved.
+              </>,
+            )
+          }
+          setSyncStatus('synced')
+        })
       } catch (error) {
         setSyncStatus('error')
         setSyncError(syncReason(error))
         notify('Signed in, but your tasks did not sync.')
       }
     },
-    [applyRemote, notify, syncPayload],
+    [actions, notify, recordSnapshot, runSync],
   )
 
   const doSignOut = useCallback(async () => {
@@ -595,6 +660,9 @@ export function App() {
     } catch {
       /* the cookie may already be gone */
     }
+    syncBase.current = null
+    saveSyncSnapshot(null)
+    lastPullAt.current = 0
     setAccount(null)
     setSyncStatus('idle')
     notify('Signed out. Your tasks stay on this device.')
@@ -605,24 +673,16 @@ export function App() {
     setSyncStatus('syncing')
     setSyncError(null)
     try {
-      const remote = await fetchRemote()
-      if (remote && remote.updatedAt > lastServerAt.current) {
-        applyRemote(remote.json, remote.updatedAt)
-        notify('Loaded the newest tasks from your account.')
-      } else {
-        const payload = await syncPayload()
-        const saved = await pushRemote(payload.json)
-        pushedKey.current = payload.key
-        lastServerAt.current = saved.updatedAt
-        notify('Your tasks are saved to your account.')
-      }
-      setSyncStatus('synced')
+      const outcome = await runSync(() => pullFromServer(false))
+      if (outcome === 'pulled') notify('Loaded the newest tasks from your account.')
+      else if (outcome === 'merged') notify('Merged changes from both devices.')
+      else notify('Your tasks are saved to your account.')
     } catch (error) {
       setSyncStatus('error')
       setSyncError(syncReason(error))
       notify(`Could not sync. ${syncReason(error)}`)
     }
-  }, [account, applyRemote, notify, syncPayload])
+  }, [account, notify, pullFromServer, runSync])
 
   // Sign back in on start, and fetch the account's newest tasks.
   useEffect(() => {
@@ -632,33 +692,39 @@ export function App() {
       setAccount(user)
       setSyncStatus('syncing')
       try {
-        const remote = await fetchRemote()
-        if (remote) applyRemote(remote.json, remote.updatedAt)
-        setSyncStatus('synced')
+        await runSync(() => pullFromServer(true))
       } catch {
         setSyncStatus('offline')
       }
     })
-  }, [applyRemote])
+  }, [pullFromServer, runSync])
 
-  // Push changes after a short pause, once signed in.
+  // Push changes after a short pause, checking remote first if needed so another device's task is never overwritten.
+  const currentSyncKey = syncKey(state)
   useEffect(() => {
     if (!account) return
+    if (syncBase.current && currentSyncKey === syncBase.current.key) {
+      setSyncStatus((status) => (status === 'syncing' ? 'synced' : status))
+      return
+    }
     let cancelled = false
     setSyncStatus('syncing')
     const timer = window.setTimeout(() => {
-      void (async () => {
+      void runSync(async () => {
+        if (cancelled) return
         try {
-          const payload = await syncPayload()
-          if (cancelled) return
-          if (payload.key === pushedKey.current) {
+          const latest = stateRef.current
+          const base = syncBase.current ?? null
+          if (base && syncKey(latest) === base.key) {
             setSyncStatus('synced')
             return
           }
-          const saved = await pushRemote(payload.json)
-          if (cancelled) return
-          pushedKey.current = payload.key
-          lastServerAt.current = saved.updatedAt
+          if (!base || Date.now() - lastPullAt.current > 3500) {
+            await pullFromServer(true)
+            return
+          }
+          const saved = await pushRemote(exportJson(latest, null))
+          recordSnapshot(latest, saved.updatedAt, saved.revision)
           setSyncError(null)
           setSyncStatus('synced')
         } catch (error) {
@@ -666,32 +732,38 @@ export function App() {
           setSyncStatus('error')
           setSyncError(syncReason(error))
         }
-      })()
-    }, 1500)
+      })
+    }, 1200)
     return () => {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [account, syncPayload])
+  }, [account, currentSyncKey, pullFromServer, recordSnapshot, runSync])
 
-  // Coming back to the app: take the account's tasks when another device wrote them.
+  // Auto-sync across devices: poll while visible/online and pull immediately on wake or iOS PWA resume.
   useEffect(() => {
     if (!account) return
-    const onWake = async () => {
-      try {
-        const remote = await fetchRemote()
-        if (remote && remote.updatedAt > lastServerAt.current) applyRemote(remote.json, remote.updatedAt)
-      } catch {
-        /* keep the local tasks */
-      }
+    const pullQuiet = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      void runSync(() => pullFromServer(true)).catch(() => {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) setSyncStatus('offline')
+      })
     }
-    window.addEventListener('focus', onWake)
-    document.addEventListener('visibilitychange', onWake)
+    window.addEventListener('focus', pullQuiet)
+    window.addEventListener('pageshow', pullQuiet)
+    window.addEventListener('online', pullQuiet)
+    document.addEventListener('visibilitychange', pullQuiet)
+    document.addEventListener('resume', pullQuiet)
+    const timer = window.setInterval(pullQuiet, SYNC_POLL_MS)
     return () => {
-      window.removeEventListener('focus', onWake)
-      document.removeEventListener('visibilitychange', onWake)
+      window.removeEventListener('focus', pullQuiet)
+      window.removeEventListener('pageshow', pullQuiet)
+      window.removeEventListener('online', pullQuiet)
+      document.removeEventListener('visibilitychange', pullQuiet)
+      document.removeEventListener('resume', pullQuiet)
+      window.clearInterval(timer)
     }
-  }, [account, applyRemote])
+  }, [account, pullFromServer, runSync])
 
   // A shared list link adds a copy of that list, once.
   const sharedDone = useRef(false)
