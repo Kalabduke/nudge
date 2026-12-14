@@ -81,16 +81,11 @@ export function Popover({ open, onClose, anchorRef, children, label, align = 'en
           // Fits under the anchor: keep the top edge there.
           top = Math.max(belowTop, vis.top + MARGIN)
           max = Math.max(160, vis.bottom - top - MARGIN)
-        } else if (belowRoom < 200) {
-          // Not enough room under the anchor above the keyboard: use the
-          // full visible space above the keyboard, so the time boxes and
-          // the calendar stay visible and the inside can scroll.
+        } else {
+          // Not enough room strictly below the anchor (keyboard or tall grid):
+          // shift up into the visible viewport so actions are not clipped.
           max = Math.max(160, Math.min(contentH, vis.height - MARGIN * 2))
           top = Math.max(vis.top + MARGIN, vis.bottom - MARGIN - max)
-          max = Math.max(160, vis.bottom - top - MARGIN)
-        } else {
-          // Some room: stay under the anchor, shrink, scroll inside.
-          top = Math.max(belowTop, vis.top + MARGIN)
           max = Math.max(160, vis.bottom - top - MARGIN)
         }
       } else {

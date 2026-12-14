@@ -182,7 +182,6 @@ function googleLoginHtml(clientId: string | null, state: string, pending: boolea
       ? '<p class="note err">This sign-in link has expired or was already used. Start again from Nudge.</p>'
       : `<p class="note" id="msg">Tap below to sign in to Nudge with Google.</p>
          <div class="widget" id="g-btn"></div>
-         <script src="https://accounts.google.com/gsi/client?hl=en" async defer onload="initGoogle()"></script>
          <script>
            var STATE = ${safeStateJson};
            var CLIENT_ID = ${safeClientIdJson};
@@ -217,7 +216,8 @@ function googleLoginHtml(clientId: string | null, state: string, pending: boolea
                type: 'standard', theme: 'outline', size: 'large', shape: 'rectangular', text: 'signin_with', width: '260'
              });
            }
-         </script>`
+         </script>
+         <script src="https://accounts.google.com/gsi/client?hl=en" async defer onload="initGoogle()"></script>`
   return authRelayShell(body)
 }
 

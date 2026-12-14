@@ -398,7 +398,7 @@ function TimeStepper({
         onKeyDown={(e) => {
           if (e.key === 'Enter') e.currentTarget.blur()
         }}
-        className="w-[56px] rounded-[8px] bg-transparent py-0.5 text-center text-[22px] leading-tight font-semibold tabular-nums text-ink outline-none transition-shadow focus:bg-white focus:shadow-[0_0_0_2px_rgb(31_124_246/0.4)]"
+        className="w-[56px] rounded-[8px] bg-transparent py-0.5 text-center text-[22px] leading-tight font-semibold tabular-nums text-ink outline-none transition-shadow focus:bg-paper focus:shadow-[0_0_0_2px_rgb(31_124_246/0.4)]"
       />
       <IconButton
         label={`${label} down`}
@@ -464,13 +464,13 @@ function ReminderPicker({ value, due, onChange }: { value: number | null; due: s
 
   return (
     <div className="text-ink">
-      <div className="mt-1 mb-2 flex items-center justify-center gap-2 rounded-[14px] bg-[#f7f8fa] py-1" role="group" aria-label="Reminder time">
+      <div className="mt-0.5 mb-1.5 flex items-center justify-center gap-2 rounded-[14px] border border-line bg-field py-0.5" role="group" aria-label="Reminder time">
         <Clock size={16} className="mr-1 text-muted" aria-hidden />
         <TimeStepper text={hourText} fallback={hours} max={23} label="Hour" onText={setHourText} onCommit={setHours} />
-        <span className="text-[20px] font-semibold text-muted">:</span>
+        <span className="text-[20px] font-semibold text-ink-2">:</span>
         <TimeStepper text={minuteText} fallback={minutes} max={59} label="Minute" onText={setMinuteText} onCommit={setMinutes} />
       </div>
-      <div className="flex flex-wrap gap-1.5 px-1 pb-2">
+      <div className="flex flex-wrap gap-1.5 px-1 pb-1.5">
         {presets.map((p) => (
           <button
             key={p.label}
