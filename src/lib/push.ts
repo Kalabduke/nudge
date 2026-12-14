@@ -7,7 +7,8 @@ import { apiUrl } from './account'
 import { isNativeApp } from './reminders'
 
 const DEVICE_KEY = 'nudge:push-device'
-/** The service worker reads the device id from here. */
+const SECRET_KEY = 'nudge:push-secret'
+/** The service worker reads the device id and secret from here. */
 const HANDOFF = 'nudge-push'
 const MAX_PUSH_REMINDERS = 50
 
@@ -37,11 +38,28 @@ function deviceId(): string {
   return id
 }
 
-/** Hand the device id to the service worker, which needs it while we are closed. */
-async function handoff(id: string): Promise<void> {
+function deviceSecret(): string {
+  try {
+    const saved = localStorage.getItem(SECRET_KEY)
+    if (saved && /^[0-9a-f]{64}$/i.test(saved)) return saved
+  } catch {
+    /* storage blocked */
+  }
+  const bytes = crypto.getRandomValues(new Uint8Array(32))
+  const secret = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
+  try {
+    localStorage.setItem(SECRET_KEY, secret)
+  } catch {
+    /* ignore */
+  }
+  return secret
+}
+
+/** Hand the device id and secret to the service worker, which needs them while closed. */
+async function handoff(id: string, secret: string): Promise<void> {
   try {
     const cache = await caches.open(HANDOFF)
-    await cache.put('/device', new Response(JSON.stringify({ id })))
+    await cache.put('/device', new Response(JSON.stringify({ id, secret })))
   } catch {
     /* the worker falls back to its own id */
   }
@@ -95,8 +113,10 @@ export async function enablePush(): Promise<boolean> {
         applicationServerKey: applicationKey(key),
       })
     }
-    await handoff(deviceId())
-    await send(deviceId(), subscription.endpoint, [])
+    const id = deviceId()
+    const secret = deviceSecret()
+    await handoff(id, secret)
+    await send(id, secret, subscription.endpoint, [])
     return true
   } catch {
     return false
@@ -105,11 +125,11 @@ export async function enablePush(): Promise<boolean> {
 
 type PushReminderPayload = { key: string; id?: string; at: number; title: string; body: string }
 
-async function send(device: string, endpoint: string, reminders: PushReminderPayload[]): Promise<void> {
+async function send(device: string, secret: string, endpoint: string, reminders: PushReminderPayload[]): Promise<void> {
   await fetch(apiUrl('/api/push/subscribe'), {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ device, endpoint, reminders }),
+    body: JSON.stringify({ device, secret, endpoint, reminders }),
   })
 }
 
@@ -120,7 +140,9 @@ export async function publishPushReminders(tasks: Task[]): Promise<void> {
     const registration = await navigator.serviceWorker.getRegistration()
     const subscription = await registration?.pushManager.getSubscription()
     if (!subscription) return
-    await handoff(deviceId())
+    const id = deviceId()
+    const secret = deviceSecret()
+    await handoff(id, secret)
     const now = Date.now()
     const reminders = tasks
       .filter((task) => !task.done && task.remindAt !== null && task.remindAt > now - 24 * 60 * 60 * 1000)
@@ -133,7 +155,7 @@ export async function publishPushReminders(tasks: Task[]): Promise<void> {
         title: task.title,
         body: task.notes.trim() ? task.notes.trim().split('\n')[0].slice(0, 160) : 'Nudge reminder',
       }))
-    await send(deviceId(), subscription.endpoint, reminders)
+    await send(id, secret, subscription.endpoint, reminders)
   } catch {
     /* reminders on the server are a bonus: never break the app */
   }

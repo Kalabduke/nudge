@@ -1,6 +1,6 @@
 // Nudge's service worker. It caches the app shell so the installed app opens
 // fast and keeps working offline. Bump CACHE when the shell files change.
-const CACHE = 'tasky-shell-v7'
+const CACHE = 'tasky-shell-v8'
 const SHELL = [
   '/',
   '/manifest.webmanifest',
@@ -65,14 +65,16 @@ self.addEventListener('fetch', (event) => {
 
 // ---- Reminders -----------------------------------------------------------------
 
-/** The id the page gave us, kept in a cache so it survives a restart. */
-async function deviceId() {
+/** The id and secret the page gave us, kept in a cache so they survive a restart. */
+async function deviceInfo() {
   try {
     const cache = await caches.open('nudge-push')
     const saved = await cache.match('/device')
     if (saved) {
       const data = await saved.json()
-      if (data && typeof data.id === 'string') return data.id
+      if (data && typeof data.id === 'string') {
+        return { id: data.id, secret: typeof data.secret === 'string' ? data.secret : '' }
+      }
     }
   } catch {
     /* fall through */
@@ -117,10 +119,13 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     (async () => {
       const due = []
-      const id = await deviceId()
-      if (id) {
+      const info = await deviceInfo()
+      if (info && info.id) {
         try {
-          const response = await fetch(`/api/push/due?device=${encodeURIComponent(id)}`, { cache: 'no-store' })
+          const response = await fetch(`/api/push/due?device=${encodeURIComponent(info.id)}`, {
+            cache: 'no-store',
+            headers: info.secret ? { 'x-device-secret': info.secret } : {},
+          })
           const data = await response.json()
           for (const reminder of data.reminders || []) due.push(reminder)
         } catch {

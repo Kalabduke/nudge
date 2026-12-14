@@ -20,7 +20,8 @@ const SCHEMA = [
     endpoint TEXT NOT NULL,
     reminders TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
-    last_push INTEGER NOT NULL DEFAULT 0
+    last_push INTEGER NOT NULL DEFAULT 0,
+    secret_hash TEXT NOT NULL DEFAULT ''
   )`,
   `CREATE TABLE IF NOT EXISTS push_sent (
     device TEXT NOT NULL,
@@ -41,6 +42,11 @@ export function ensurePushSchema(db: D1Database): Promise<void> {
   if (!pending) {
     pending = (async () => {
       for (const sql of SCHEMA) await db.prepare(sql).run()
+      try {
+        await db.prepare("ALTER TABLE push_devices ADD COLUMN secret_hash TEXT NOT NULL DEFAULT ''").run()
+      } catch {
+        /* column already exists */
+      }
     })().catch((error) => {
       ready.delete(db)
       throw error
@@ -51,6 +57,45 @@ export function ensurePushSchema(db: D1Database): Promise<void> {
 }
 
 const encoder = new TextEncoder()
+const DEVICE_SECRET_RE = /^[0-9a-f]{32,128}$/i
+const PUSH_HOST_EXACT = new Set([
+  'fcm.googleapis.com',
+  'android.googleapis.com',
+  'updates.push.services.mozilla.com',
+  'push.services.mozilla.com',
+])
+const PUSH_HOST_SUFFIXES = [
+  '.push.services.mozilla.com',
+  '.push.apple.com',
+  '.notify.windows.com',
+  '.push.samsungosp.com',
+  '.webpush.opera.com',
+]
+
+export function isAllowedPushEndpoint(raw: string): boolean {
+  if (!raw || raw.length > 512) return false
+  try {
+    const url = new URL(raw)
+    if (url.protocol !== 'https:' || url.username || url.password) return false
+    const host = url.hostname.toLowerCase()
+    if (PUSH_HOST_EXACT.has(host)) return true
+    return PUSH_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix) && host.length > suffix.length)
+  } catch {
+    return false
+  }
+}
+
+function sameHex(a: string, b: string): boolean {
+  if (!a || a.length !== b.length) return false
+  let diff = 0
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  return diff === 0
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const buf = await crypto.subtle.digest('SHA-256', encoder.encode(value))
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
 
 function toBase64Url(bytes: Uint8Array): string {
   let binary = ''
@@ -138,23 +183,41 @@ export function cleanReminders(raw: unknown): PushReminder[] {
 }
 
 /** Save this device's push endpoint and the reminders it wants. */
-export async function saveDevice(db: D1Database, device: string, endpoint: string, reminders: PushReminder[]): Promise<void> {
+export async function saveDevice(
+  db: D1Database,
+  device: string,
+  secret: string,
+  endpoint: string,
+  reminders: PushReminder[],
+): Promise<void> {
+  if (!isAllowedPushEndpoint(endpoint)) throw new Error('Invalid push endpoint.')
+  if (!DEVICE_SECRET_RE.test(secret)) throw new Error('Invalid device secret.')
   await ensurePushSchema(db)
+  const secretHash = await sha256Hex(secret)
+  const existing = await db.prepare('SELECT secret_hash FROM push_devices WHERE device = ?').bind(device).first<{ secret_hash: string }>()
+  if (existing && existing.secret_hash && !sameHex(existing.secret_hash, secretHash)) {
+    throw new Error('Unauthorized device.')
+  }
   await db
     .prepare(
-      `INSERT INTO push_devices (device, endpoint, reminders, updated_at, last_push) VALUES (?, ?, ?, ?, 0)
-       ON CONFLICT(device) DO UPDATE SET endpoint = excluded.endpoint, reminders = excluded.reminders, updated_at = excluded.updated_at`,
+      `INSERT INTO push_devices (device, endpoint, reminders, updated_at, last_push, secret_hash) VALUES (?, ?, ?, ?, 0, ?)
+       ON CONFLICT(device) DO UPDATE SET endpoint = excluded.endpoint, reminders = excluded.reminders, updated_at = excluded.updated_at, secret_hash = excluded.secret_hash`,
     )
-    .bind(device, endpoint, JSON.stringify(reminders), Date.now())
+    .bind(device, endpoint, JSON.stringify(reminders), Date.now(), secretHash)
     .run()
   await db.prepare('DELETE FROM push_sent WHERE at < ?').bind(Date.now() - KEEP_MS).run()
 }
 
 /** The reminders that are due now and not shown yet; marks them as shown. */
-export async function takeDue(db: D1Database, device: string): Promise<PushReminder[]> {
+export async function takeDue(db: D1Database, device: string, secret: string): Promise<PushReminder[]> {
+  if (!DEVICE_SECRET_RE.test(secret)) return []
   await ensurePushSchema(db)
-  const row = await db.prepare('SELECT reminders FROM push_devices WHERE device = ?').bind(device).first<{ reminders: string }>()
-  if (!row) return []
+  const row = await db
+    .prepare('SELECT reminders, secret_hash FROM push_devices WHERE device = ?')
+    .bind(device)
+    .first<{ reminders: string; secret_hash: string }>()
+  if (!row || !row.secret_hash) return []
+  if (!sameHex(await sha256Hex(secret), row.secret_hash)) return []
   let reminders: PushReminder[] = []
   try {
     reminders = cleanReminders(JSON.parse(row.reminders))
@@ -174,15 +237,22 @@ export async function takeDue(db: D1Database, device: string): Promise<PushRemin
   return fresh
 }
 
+const TICK_COOLDOWN_MS = 45_000
+
 /**
  * One minute's work: wake every device that has a reminder due and not shown.
  * Safe to call more often than once a minute; it never sends twice.
  */
-export async function runTick(db: D1Database): Promise<number> {
+export async function runTick(db: D1Database, enforceCooldown = false): Promise<number> {
   await ensurePushSchema(db)
+  const now = Date.now()
+  if (enforceCooldown) {
+    const prev = await db.prepare('SELECT last_tick FROM push_state WHERE id = 1').first<{ last_tick: number }>()
+    if (prev && now - prev.last_tick < TICK_COOLDOWN_MS) return 0
+  }
   await db
     .prepare('INSERT INTO push_state (id, last_tick) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET last_tick = excluded.last_tick')
-    .bind(Date.now())
+    .bind(now)
     .run()
 
   const siteKeys = await keys(db)
@@ -193,9 +263,9 @@ export async function runTick(db: D1Database): Promise<number> {
     last_push: number
   }>()
 
-  const now = Date.now()
   let sent = 0
   for (const row of devices.results) {
+    if (!isAllowedPushEndpoint(row.endpoint)) continue
     let reminders: PushReminder[] = []
     try {
       reminders = cleanReminders(JSON.parse(row.reminders))
@@ -224,13 +294,15 @@ export async function runTick(db: D1Database): Promise<number> {
 }
 
 /** What a device has on the server and how much was delivered, for checks. */
-export async function deviceStatus(db: D1Database, device: string) {
+export async function deviceStatus(db: D1Database, device: string, secret: string) {
+  if (!DEVICE_SECRET_RE.test(secret)) return null
   await ensurePushSchema(db)
   const row = await db
-    .prepare('SELECT endpoint, reminders, updated_at, last_push FROM push_devices WHERE device = ?')
+    .prepare('SELECT endpoint, reminders, updated_at, last_push, secret_hash FROM push_devices WHERE device = ?')
     .bind(device)
-    .first<{ endpoint: string; reminders: string; updated_at: number; last_push: number }>()
-  if (!row) return null
+    .first<{ endpoint: string; reminders: string; updated_at: number; last_push: number; secret_hash: string }>()
+  if (!row || !row.secret_hash) return null
+  if (!sameHex(await sha256Hex(secret), row.secret_hash)) return null
   let reminders: PushReminder[] = []
   try {
     reminders = cleanReminders(JSON.parse(row.reminders))

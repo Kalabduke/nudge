@@ -4,6 +4,7 @@
 
 import { APP_NAME } from '../data'
 import { normalizeState, type State } from '../app/store'
+import { isSafeImageDataUrl } from './background'
 import { todayKey } from './dates'
 
 export const EXPORT_FORMAT = 'tasky-export'
@@ -75,7 +76,7 @@ export function parseImport(text: string): Imported {
   const photo = (raw as { backgroundImage?: unknown })?.backgroundImage
   return {
     state: normalizeState(raw),
-    photo: typeof photo === 'string' && photo.startsWith('data:image/') ? photo : null,
+    photo: isSafeImageDataUrl(photo) ? photo : null,
   }
 }
 

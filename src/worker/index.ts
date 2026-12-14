@@ -32,11 +32,26 @@ function badRequest(c: { json: (body: unknown, status: number) => Response }, me
   return c.json({ error: message }, status)
 }
 
+const ALLOWED_ORIGINS = new Set([
+  'https://tasky-ovgbgk.freebuff.site',
+  'https://tasky-ovgbgk-preview.freebuff.site',
+  'tasky://app',
+  'http://localhost',
+  'https://localhost',
+  'capacitor://localhost',
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+])
+
 // The packaged apps have their own origin, so the API is usable from them.
 // It is safe without cookie credentials: every request needs a bearer token.
 app.use('/api/*', async (c, next) => {
-  c.header('access-control-allow-origin', '*')
-  c.header('access-control-allow-headers', 'authorization, content-type')
+  const origin = c.req.header('origin')
+  if (origin && ALLOWED_ORIGINS.has(origin)) {
+    c.header('access-control-allow-origin', origin)
+    c.header('vary', 'Origin')
+  }
+  c.header('access-control-allow-headers', 'authorization, content-type, x-device-secret')
   c.header('access-control-allow-methods', 'GET, POST, PUT, OPTIONS')
   c.header('access-control-max-age', '86400')
   if (c.req.method === 'OPTIONS') return c.body(null, 204)
@@ -365,29 +380,33 @@ app.get('/api/push/key', async (c) => {
 })
 
 app.post('/api/push/subscribe', async (c) => {
-  let body: { device?: unknown; endpoint?: unknown; reminders?: unknown }
+  let body: { device?: unknown; secret?: unknown; endpoint?: unknown; reminders?: unknown }
   try {
     body = (await c.req.json()) as typeof body
   } catch {
     return badRequest(c, 'Bad request.')
   }
   const device = typeof body.device === 'string' ? body.device.slice(0, 80) : ''
+  const secret = typeof body.secret === 'string' ? body.secret : (c.req.header('x-device-secret') ?? '')
   const endpoint = typeof body.endpoint === 'string' ? body.endpoint : ''
-  if (!device || !/^https:\/\//.test(endpoint)) return badRequest(c, 'Bad request.')
+  if (!device || !secret || !/^https:\/\//.test(endpoint)) return badRequest(c, 'Bad request.')
 
   try {
-    await saveDevice(c.env.DB, device, endpoint, cleanReminders(body.reminders))
+    await saveDevice(c.env.DB, device, secret, endpoint, cleanReminders(body.reminders))
     return c.json({ ok: true }, 200, PRIVATE)
-  } catch {
-    return badRequest(c, 'Could not save the reminder.')
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : 'Could not save the reminder.'
+    const status = msg === 'Unauthorized device.' ? 401 : 400
+    return badRequest(c, msg, status)
   }
 })
 
 app.get('/api/push/due', async (c) => {
   const device = c.req.query('device') ?? ''
-  if (!device) return c.json({ reminders: [] }, 200, PRIVATE)
+  const secret = c.req.header('x-device-secret') ?? ''
+  if (!device || !secret) return c.json({ reminders: [] }, 200, PRIVATE)
   try {
-    return c.json({ reminders: await takeDue(c.env.DB, device) }, 200, PRIVATE)
+    return c.json({ reminders: await takeDue(c.env.DB, device, secret) }, 200, PRIVATE)
   } catch {
     return c.json({ reminders: [] }, 200, PRIVATE)
   }
@@ -396,18 +415,19 @@ app.get('/api/push/due', async (c) => {
 // What one device has on the server; only useful for checks.
 app.get('/api/push/status', async (c) => {
   const device = c.req.query('device') ?? ''
-  if (!device) return c.json({ status: null }, 200, PRIVATE)
+  const secret = c.req.header('x-device-secret') ?? ''
+  if (!device || !secret) return c.json({ status: null }, 200, PRIVATE)
   try {
-    return c.json({ status: await deviceStatus(c.env.DB, device) }, 200, PRIVATE)
+    return c.json({ status: await deviceStatus(c.env.DB, device, secret) }, 200, PRIVATE)
   } catch {
     return c.json({ status: null }, 200, PRIVATE)
   }
 })
 
-// Called once a minute by an outside timer. Safe to call at any time.
+// Called once a minute by an outside timer; cooldown-gated against spam.
 app.get('/api/push/tick', async (c) => {
   try {
-    return c.json({ sent: await runTick(c.env.DB), at: await lastTick(c.env.DB) }, 200, PRIVATE)
+    return c.json({ sent: await runTick(c.env.DB, true), at: await lastTick(c.env.DB) }, 200, PRIVATE)
   } catch {
     return c.json({ sent: 0 }, 200, PRIVATE)
   }

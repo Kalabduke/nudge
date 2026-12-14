@@ -21,6 +21,7 @@ export type AccountUser = {
 
 export const SESSION_COOKIE = 'tasky_session'
 const SESSION_DAYS = 30
+const SESSION_TTL_MS = SESSION_DAYS * 24 * 60 * 60 * 1000
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS users (
@@ -112,28 +113,37 @@ export async function upsertUser(
 }
 
 export async function createSession(db: D1Database, userId: string): Promise<string> {
+  const now = Date.now()
+  await db.prepare('DELETE FROM sessions WHERE created_at <= ?').bind(now - SESSION_TTL_MS).run()
   const token = randomToken()
-  await db.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)').bind(token, userId, Date.now()).run()
+  const tokenHash = await sha256Hex(token)
+  await db.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)').bind(tokenHash, userId, now).run()
   return token
 }
 
 export async function userForToken(db: D1Database, token: string | undefined): Promise<{ user: AccountUser; id: string } | null> {
-  if (!token) return null
+  if (!token || !HEX_64.test(token)) return null
+  const tokenHash = await sha256Hex(token)
   const row = await db
     .prepare(
-      `SELECT u.id, u.provider, u.name, u.username, u.photo
+      `SELECT u.id, u.provider, u.name, u.username, u.photo, s.created_at
        FROM sessions s JOIN users u ON u.id = s.user_id
        WHERE s.token = ?`,
     )
-    .bind(token)
-    .first<{ id: string; provider: 'telegram' | 'google'; name: string; username: string | null; photo: string | null }>()
+    .bind(tokenHash)
+    .first<{ id: string; provider: 'telegram' | 'google'; name: string; username: string | null; photo: string | null; created_at: number }>()
   if (!row) return null
+  if (Date.now() - row.created_at > SESSION_TTL_MS) {
+    await db.prepare('DELETE FROM sessions WHERE token = ?').bind(tokenHash).run()
+    return null
+  }
   return { id: row.id, user: { provider: row.provider, name: row.name, username: row.username, photo: row.photo } }
 }
 
 export async function deleteSession(db: D1Database, token: string | undefined): Promise<void> {
-  if (!token) return
-  await db.prepare('DELETE FROM sessions WHERE token = ?').bind(token).run()
+  if (!token || !HEX_64.test(token)) return
+  const tokenHash = await sha256Hex(token)
+  await db.prepare('DELETE FROM sessions WHERE token = ?').bind(tokenHash).run()
 }
 
 export function sessionCookie(token: string, secure: boolean): string {
@@ -143,6 +153,16 @@ export function sessionCookie(token: string, secure: boolean): string {
 
 export function clearedCookie(secure: boolean): string {
   return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure ? '; Secure' : ''}`
+}
+
+function safePhotoUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > 512) return null
+  try {
+    const url = new URL(raw)
+    return url.protocol === 'https:' ? url.href : null
+  } catch {
+    return null
+  }
 }
 
 /** Telegram Login Widget data, checked with the bot token. */
@@ -170,7 +190,7 @@ export async function verifyTelegram(data: Record<string, unknown>, botToken: st
     id: String(data.id),
     name,
     username: typeof data.username === 'string' ? data.username : null,
-    photo: typeof data.photo_url === 'string' ? data.photo_url : null,
+    photo: safePhotoUrl(data.photo_url),
   }
 }
 
@@ -322,6 +342,6 @@ export async function verifyGoogle(credential: string, clientId: string): Promis
     id: payload.sub,
     name: (typeof payload.name === 'string' && payload.name) || (typeof payload.email === 'string' && payload.email) || 'Google user',
     username: typeof payload.email === 'string' ? payload.email : null,
-    photo: typeof payload.picture === 'string' ? payload.picture : null,
+    photo: safePhotoUrl(payload.picture),
   }
 }

@@ -64,11 +64,15 @@ async function remove(key: string): Promise<void> {
   }
 }
 
+export function isSafeImageDataUrl(value: unknown): value is string {
+  return typeof value === 'string' && /^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(value)
+}
+
 /** The saved background as a data URL, or null. */
 export async function loadBackground(): Promise<string | null> {
   try {
     const value = await read(KEY)
-    return typeof value === 'string' && value.startsWith('data:image/') ? value : null
+    return isSafeImageDataUrl(value) ? value : null
   } catch {
     return null
   }

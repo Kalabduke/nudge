@@ -2,6 +2,7 @@
 // to their own Nudge. Nothing is live: the copy is made when the link is made.
 
 const MAX_TASKS = 100
+const SHARE_TTL_MS = 90 * 24 * 60 * 60 * 1000
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS shared_lists (
   code TEXT PRIMARY KEY,
@@ -71,10 +72,12 @@ export async function saveShare(db: D1Database, name: string, tasks: unknown): P
   await ensure(db)
   const list = cleanTasks(tasks)
   if (!list.length) return null
+  const now = Date.now()
+  await db.prepare('DELETE FROM shared_lists WHERE created_at <= ?').bind(now - SHARE_TTL_MS).run()
   const code = newCode()
   await db
     .prepare('INSERT INTO shared_lists (code, name, json, created_at) VALUES (?, ?, ?, ?)')
-    .bind(code, (name || 'Shared list').slice(0, 80), JSON.stringify(list), Date.now())
+    .bind(code, (name || 'Shared list').slice(0, 80), JSON.stringify(list), now)
     .run()
   return code
 }
@@ -84,8 +87,15 @@ export async function readShare(
   code: string,
 ): Promise<{ name: string; tasks: SharedTask[]; count: number } | null> {
   await ensure(db)
-  const row = await db.prepare('SELECT name, json FROM shared_lists WHERE code = ?').bind(code).first<{ name: string; json: string }>()
+  const row = await db
+    .prepare('SELECT name, json, created_at FROM shared_lists WHERE code = ?')
+    .bind(code)
+    .first<{ name: string; json: string; created_at: number }>()
   if (!row) return null
+  if (Date.now() - row.created_at > SHARE_TTL_MS) {
+    await db.prepare('DELETE FROM shared_lists WHERE code = ?').bind(code).run()
+    return null
+  }
   let tasks: SharedTask[] = []
   try {
     tasks = cleanTasks(JSON.parse(row.json))
