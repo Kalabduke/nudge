@@ -1,0 +1,228 @@
+// Account helpers for the Tasky Worker: Telegram and Google sign-in, sessions
+// and per-user sync data in D1. No passwords are stored.
+
+export type Env = {
+  ASSETS: Fetcher
+  DB: D1Database
+  /** From @BotFather: `123456:ABC...`. Keep it in Sites → Secrets. */
+  TELEGRAM_BOT_TOKEN?: string
+  /** The bot's username without @: the login widget needs it in public. */
+  TELEGRAM_BOT_USERNAME?: string
+  /** Google OAuth "Web application" client id. Public by design. */
+  GOOGLE_CLIENT_ID?: string
+}
+
+export type AccountUser = {
+  name: string
+  username: string | null
+  photo: string | null
+  provider: 'telegram' | 'google'
+}
+
+export const SESSION_COOKIE = 'tasky_session'
+const SESSION_DAYS = 30
+
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    username TEXT,
+    photo TEXT,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS users_provider ON users (provider, provider_id)`,
+  `CREATE TABLE IF NOT EXISTS sessions (
+    token TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS sync_data (
+    user_id TEXT PRIMARY KEY,
+    json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    revision INTEGER NOT NULL
+  )`,
+]
+
+const ready = new WeakMap<D1Database, Promise<void>>()
+
+/** Create the tables on first use; safe to call on every request. */
+export function ensureSchema(db: D1Database): Promise<void> {
+  let pending = ready.get(db)
+  if (!pending) {
+    pending = (async () => {
+      for (const sql of SCHEMA) await db.prepare(sql).run()
+    })().catch((error) => {
+      ready.delete(db)
+      throw error
+    })
+    ready.set(db, pending)
+  }
+  return pending
+}
+
+const encoder = new TextEncoder()
+
+export function randomToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32))
+  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+export function toHex(buffer: ArrayBuffer): string {
+  return [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+/** Constant-time-ish string compare for signatures. */
+function same(a: string, b: string): boolean {
+  if (a.length !== b.length) return false
+  let diff = 0
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  return diff === 0
+}
+
+export async function upsertUser(
+  db: D1Database,
+  provider: AccountUser['provider'],
+  providerId: string,
+  profile: { name: string; username: string | null; photo: string | null },
+): Promise<string> {
+  const existing = await db.prepare('SELECT id FROM users WHERE provider = ? AND provider_id = ?').bind(provider, providerId).first<{ id: string }>()
+  if (existing) {
+    await db
+      .prepare('UPDATE users SET name = ?, username = ?, photo = ? WHERE id = ?')
+      .bind(profile.name, profile.username, profile.photo, existing.id)
+      .run()
+    return existing.id
+  }
+  const id = crypto.randomUUID()
+  await db
+    .prepare('INSERT INTO users (id, provider, provider_id, name, username, photo, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .bind(id, provider, providerId, profile.name, profile.username, profile.photo, Date.now())
+    .run()
+  return id
+}
+
+export async function createSession(db: D1Database, userId: string): Promise<string> {
+  const token = randomToken()
+  await db.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)').bind(token, userId, Date.now()).run()
+  return token
+}
+
+export async function userForToken(db: D1Database, token: string | undefined): Promise<{ user: AccountUser; id: string } | null> {
+  if (!token) return null
+  const row = await db
+    .prepare(
+      `SELECT u.id, u.provider, u.name, u.username, u.photo
+       FROM sessions s JOIN users u ON u.id = s.user_id
+       WHERE s.token = ?`,
+    )
+    .bind(token)
+    .first<{ id: string; provider: 'telegram' | 'google'; name: string; username: string | null; photo: string | null }>()
+  if (!row) return null
+  return { id: row.id, user: { provider: row.provider, name: row.name, username: row.username, photo: row.photo } }
+}
+
+export async function deleteSession(db: D1Database, token: string | undefined): Promise<void> {
+  if (!token) return
+  await db.prepare('DELETE FROM sessions WHERE token = ?').bind(token).run()
+}
+
+export function sessionCookie(token: string, secure: boolean): string {
+  const maxAge = SESSION_DAYS * 24 * 60 * 60
+  return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`
+}
+
+export function clearedCookie(secure: boolean): string {
+  return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure ? '; Secure' : ''}`
+}
+
+/** Telegram Login Widget data, checked with the bot token. */
+export async function verifyTelegram(data: Record<string, unknown>, botToken: string): Promise<{ id: string; name: string; username: string | null; photo: string | null }> {
+  const hash = typeof data.hash === 'string' ? data.hash : ''
+  if (!/^[0-9a-f]{64}$/i.test(hash)) throw new Error('Bad Telegram signature.')
+
+  const fields = Object.keys(data)
+    .filter((key) => key !== 'hash' && key !== 'hash_algorithm' && data[key] !== undefined)
+    .sort()
+    .map((key) => `${key}=${String(data[key])}`)
+    .join('\n')
+
+  const secret = await crypto.subtle.digest('SHA-256', encoder.encode(botToken))
+  const key = await crypto.subtle.importKey('raw', secret, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  const signature = toHex(await crypto.subtle.sign('HMAC', key, encoder.encode(fields)))
+  if (!same(signature, hash.toLowerCase())) throw new Error('Bad Telegram signature.')
+
+  const authDate = Number(data.auth_date)
+  if (!Number.isFinite(authDate) || Math.abs(Date.now() / 1000 - authDate) > 86_400) throw new Error('Telegram login expired.')
+  if (!data.id) throw new Error('Telegram did not send an id.')
+
+  const name = [data.first_name, data.last_name].filter((x) => typeof x === 'string' && x).join(' ') || 'Telegram user'
+  return {
+    id: String(data.id),
+    name,
+    username: typeof data.username === 'string' ? data.username : null,
+    photo: typeof data.photo_url === 'string' ? data.photo_url : null,
+  }
+}
+
+// ---- Google ID token -------------------------------------------------------------
+
+type Jwk = JsonWebKey & { kid?: string }
+let jwks: { keys: Jwk[]; at: number } | null = null
+
+async function googleKeys(): Promise<Jwk[]> {
+  if (jwks && Date.now() - jwks.at < 60 * 60 * 1000) return jwks.keys
+  const response = await fetch('https://www.googleapis.com/oauth2/v3/certs')
+  if (!response.ok) throw new Error('Could not reach Google.')
+  const body = (await response.json()) as { keys: Jwk[] }
+  jwks = { keys: body.keys, at: Date.now() }
+  return body.keys
+}
+
+function decodeBase64Url(value: string): Uint8Array<ArrayBuffer> {
+  const padded = value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (value.length % 4)) % 4)
+  const binary = atob(padded)
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length))
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  return bytes
+}
+
+function decodeJson(value: string): Record<string, unknown> {
+  return JSON.parse(new TextDecoder().decode(decodeBase64Url(value)))
+}
+
+/** Check a Google ID token (JWT) and return the profile. */
+export async function verifyGoogle(credential: string, clientId: string): Promise<{ id: string; name: string; username: string | null; photo: string | null }> {
+  const parts = credential.split('.')
+  if (parts.length !== 3) throw new Error('Bad Google token.')
+  let header: Record<string, unknown>
+  let payload: Record<string, unknown>
+  try {
+    header = decodeJson(parts[0])
+    payload = decodeJson(parts[1])
+  } catch {
+    throw new Error('Bad Google token.')
+  }
+  if (header.alg !== 'RS256' || typeof header.kid !== 'string') throw new Error('Bad Google token.')
+
+  const key = (await googleKeys()).find((candidate) => candidate.kid === header.kid)
+  if (!key) throw new Error('Unknown Google signing key.')
+
+  const imported = await crypto.subtle.importKey('jwk', key, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify'])
+  const valid = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', imported, decodeBase64Url(parts[2]), encoder.encode(`${parts[0]}.${parts[1]}`))
+  if (!valid) throw new Error('Bad Google signature.')
+
+  if (payload.aud !== clientId) throw new Error('Google token is for another app.')
+  if (payload.iss !== 'https://accounts.google.com' && payload.iss !== 'accounts.google.com') throw new Error('Google token has a bad issuer.')
+  if (typeof payload.exp !== 'number' || payload.exp * 1000 < Date.now()) throw new Error('Google token expired.')
+  if (typeof payload.sub !== 'string') throw new Error('Google did not send an id.')
+
+  return {
+    id: payload.sub,
+    name: (typeof payload.name === 'string' && payload.name) || (typeof payload.email === 'string' && payload.email) || 'Google user',
+    username: typeof payload.email === 'string' ? payload.email : null,
+    photo: typeof payload.picture === 'string' ? payload.picture : null,
+  }
+}

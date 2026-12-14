@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Nudge</string>
+    <string name="widget_description">Today\'s tasks on your home screen</string>
+    <string name="title_activity_main">Nudge</string>
+    <string name="package_name">app.tasky.todo</string>
+    <string name="custom_url_scheme">app.tasky.todo</string>
+</resources>

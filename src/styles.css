@@ -1,0 +1,476 @@
+@import 'tailwindcss';
+
+/*
+  Nudge design tokens. A white sidebar and white pill rows float over a
+  full-bleed landscape; everything translucent over the photo uses the
+  `frost` utility (white wash + backdrop blur). Smart lists each own a hue,
+  used for their round icon chips.
+*/
+@theme {
+  --font-sans: 'Nunito Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+
+  --color-ink: #1c1d21;
+  --color-ink-2: #3b3d44;
+  /* Muted text is tuned to pass WCAG AA (4.5:1) on white and on hover/active fills. */
+  --color-muted: #61656e;
+  --color-faint: #b4b8c0;
+  --color-line: #e8e9ec;
+  --color-line-strong: #d9dbe0;
+  --color-hover: #f3f4f6;
+  --color-active: #eff0f3;
+  --color-paper: #ffffff;
+  --color-field: #fafafb;
+
+  --color-inbox: #1f7cf6;
+  --color-inbox-2: #4aa3ff;
+  --color-today: #ff9500;
+  --color-today-2: #ffb340;
+  --color-upcoming: #b250e8;
+  --color-upcoming-2: #cf7cf7;
+  --color-starred: #ffc400;
+  --color-starred-2: #ffd84d;
+  --color-danger: #ef4444;
+  --color-success: #22b35e;
+  --color-teal: #0fa3a3;
+  --color-rose: #f0436e;
+  --color-green: #2fb455;
+  --color-slate: #64718a;
+
+  /* Text-safe (AA on white) versions of the hues, for labels and badges. */
+  --color-inbox-ink: #1767d6;
+  --color-today-ink: #b45309;
+  --color-upcoming-ink: #8a3ab9;
+  --color-danger-ink: #c81e1e;
+  --color-success-ink: #15803d;
+
+  --radius-field: 12px;
+  --radius-item: 12px;
+  --radius-panel: 18px;
+
+  --shadow-row: 0 1px 2px rgb(16 24 40 / 0.06), 0 4px 14px -6px rgb(16 24 40 / 0.18);
+  --shadow-pop: 0 1px 2px rgb(16 24 40 / 0.06), 0 18px 48px -12px rgb(16 24 40 / 0.35);
+  --shadow-panel: 0 0 0 1px rgb(16 24 40 / 0.04), 0 30px 80px -20px rgb(16 24 40 / 0.45);
+
+  /* Motion tokens (mirrored in src/lib/motion.ts for JS animations). */
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out-sweep: cubic-bezier(0.65, 0, 0.35, 1);
+  --duration-fast: 140ms;
+  --duration-base: 180ms;
+  --duration-slow: 380ms;
+  --duration-scene: 700ms;
+
+  --animate-snow: snow 14s linear infinite;
+  --animate-twinkle: twinkle 4s ease-in-out infinite alternate;
+  --animate-float: float 6s ease-in-out infinite alternate;
+  --animate-spin: spin 0.8s linear infinite;
+  --animate-drift: drift 60s ease-in-out infinite alternate;
+  --animate-shimmer: shimmer 7s ease-in-out infinite alternate;
+  --animate-glow: glow 9s ease-in-out infinite alternate;
+
+  @keyframes drift {
+    from { transform: translate3d(-2%, 0, 0); }
+    to { transform: translate3d(2%, 0, 0); }
+  }
+  @keyframes shimmer {
+    from { opacity: 0.35; transform: translateX(-6px); }
+    to { opacity: 0.75; transform: translateX(6px); }
+  }
+  @keyframes snow {
+    from { transform: translate3d(0, -60px, 0); }
+    to { transform: translate3d(-40px, 1000px, 0); }
+  }
+  @keyframes twinkle {
+    from { opacity: 0.35; }
+    to { opacity: 1; }
+  }
+  @keyframes float {
+    from { transform: translateY(0); }
+    to { transform: translateY(-6px); }
+  }
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+  @keyframes glow {
+    from { opacity: 0.85; }
+    to { opacity: 1; }
+  }
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    color: var(--color-ink);
+    background: #9ec3d4;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow: hidden;
+  }
+  button {
+    cursor: pointer;
+  }
+  /* Foreground controls glide between states; utilities still win. */
+  button,
+  a,
+  input,
+  textarea,
+  select {
+    transition-property: color, background-color, border-color, box-shadow, opacity, transform;
+    transition-duration: var(--duration-base);
+    transition-timing-function: var(--ease-out-soft);
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgb(16 24 40 / 0.16);
+    border: 3px solid transparent;
+    background-clip: padding-box;
+    border-radius: 999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgb(16 24 40 / 0.28);
+    background-clip: padding-box;
+  }
+  ::selection {
+    background: rgb(31 124 246 / 0.22);
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-faint);
+  }
+}
+
+/*
+  Liquid glass, in the manner of iOS 26. Four parts, back to front:
+  1. a tinted frost: white wash plus a blur with extra saturation, so the
+     colours behind stay alive and the surface reads wet, not milky;
+  2. a bright top rim, as if light catches the curved top edge;
+  3. a hairline ring, so the edge stays sharp over any photo;
+  4. a soft outer shadow, so the surface floats above the scenery.
+*/
+@utility frost {
+  background:
+    radial-gradient(120% 120% at 16% -30%, rgb(255 255 255 / 0.92), rgb(255 255 255 / 0) 58%),
+    linear-gradient(158deg, rgb(255 255 255 / 0.6), rgb(255 255 255 / 0.4) 55%, rgb(255 255 255 / 0.54));
+  /* A smaller blur looks the same and scrolls much better on a phone. */
+  -webkit-backdrop-filter: blur(12px) saturate(200%) brightness(1.08);
+  backdrop-filter: blur(12px) saturate(200%) brightness(1.08);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 1),
+    inset 0 -1px 0 rgb(255 255 255 / 0.5),
+    inset 1px 0 0 rgb(255 255 255 / 0.45),
+    inset -1px 0 0 rgb(255 255 255 / 0.45),
+    inset 0 0 22px rgb(255 255 255 / 0.3),
+    0 0 0 0.5px rgb(16 24 40 / 0.07),
+    0 10px 26px -16px rgb(16 24 40 / 0.45);
+}
+
+/* A single glass row, the shape most of Nudge is made of. */
+@utility glass {
+  background:
+    radial-gradient(120% 120% at 16% -30%, rgb(255 255 255 / 0.95), rgb(255 255 255 / 0) 58%),
+    linear-gradient(158deg, rgb(255 255 255 / 0.64), rgb(255 255 255 / 0.42) 55%, rgb(255 255 255 / 0.56));
+  -webkit-backdrop-filter: blur(11px) saturate(210%) brightness(1.09);
+  backdrop-filter: blur(11px) saturate(210%) brightness(1.09);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 1),
+    inset 0 -1px 0 rgb(255 255 255 / 0.5),
+    inset 1px 0 0 rgb(255 255 255 / 0.45),
+    inset -1px 0 0 rgb(255 255 255 / 0.45),
+    inset 0 0 22px rgb(255 255 255 / 0.3),
+    0 0 0 0.5px rgb(16 24 40 / 0.07),
+    0 12px 30px -18px rgb(16 24 40 / 0.5);
+}
+
+/* A large glass panel: the sidebar. Frosted, still see-through, but the text
+   on it must stay easy to read over a busy photo. */
+@utility glass-panel {
+  background:
+    radial-gradient(110% 90% at 8% -20%, rgb(255 255 255 / 0.95), rgb(255 255 255 / 0) 62%),
+    linear-gradient(165deg, rgb(255 255 255 / 0.72), rgb(255 255 255 / 0.56) 60%, rgb(255 255 255 / 0.66));
+  -webkit-backdrop-filter: blur(22px) saturate(210%) brightness(1.06);
+  backdrop-filter: blur(22px) saturate(210%) brightness(1.06);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 1),
+    inset 0 -1px 0 rgb(255 255 255 / 0.5),
+    inset 1px 0 0 rgb(255 255 255 / 0.5),
+    inset -1px 0 0 rgb(255 255 255 / 0.5),
+    inset 0 0 0 0.5px rgb(255 255 255 / 0.8),
+    0 0 0 0.5px rgb(16 24 40 / 0.08),
+    0 30px 70px -30px rgb(16 24 40 / 0.5);
+}
+
+/* A glass sheet holds text and fields: the task drawer, a dialog, a menu.
+   It needs more white than a row, or the page behind shows through the words. */
+@utility glass-sheet {
+  background:
+    radial-gradient(100% 70% at 10% -15%, rgb(255 255 255 / 1), rgb(255 255 255 / 0) 60%),
+    linear-gradient(170deg, rgb(255 255 255 / 0.97), rgb(255 255 255 / 0.93));
+  -webkit-backdrop-filter: blur(24px) saturate(200%) brightness(1.04);
+  backdrop-filter: blur(24px) saturate(200%) brightness(1.04);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 1),
+    inset 0 -1px 0 rgb(255 255 255 / 0.55),
+    inset 1px 0 0 rgb(255 255 255 / 0.5),
+    inset -1px 0 0 rgb(255 255 255 / 0.5),
+    inset 0 0 0 0.5px rgb(255 255 255 / 0.85),
+    0 0 0 0.5px rgb(16 24 40 / 0.09),
+    0 30px 70px -30px rgb(16 24 40 / 0.5);
+}
+
+/* Where the browser cannot blur what is behind, keep the text readable. */
+@supports not ((backdrop-filter: blur(2px)) or (-webkit-backdrop-filter: blur(2px))) {
+  .glass,
+  .glass-panel,
+  .glass-sheet,
+  .frost {
+    background: rgb(255 255 255 / 0.96);
+  }
+}
+
+@utility text-photo {
+  /* White text that stays legible on the bright parts of the landscape. */
+  color: #fff;
+  text-shadow:
+    0 1px 2px rgb(10 20 30 / 0.45),
+    0 2px 10px rgb(10 20 30 / 0.32),
+    0 0 26px rgb(10 20 30 / 0.18);
+}
+
+@utility scrollbar-none {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* The completion tick draws itself. */
+.check-path {
+  stroke-dasharray: 20;
+  stroke-dashoffset: 20;
+  transition: stroke-dashoffset 260ms cubic-bezier(0.65, 0, 0.35, 1) 60ms;
+}
+[data-checked='true'] .check-path {
+  stroke-dashoffset: 0;
+}
+
+/* Strike-through that sweeps left to right. */
+.strike {
+  background-image: linear-gradient(currentColor, currentColor);
+  background-repeat: no-repeat;
+  background-position: 0 55%;
+  background-size: 0% 1.5px;
+  transition: background-size 320ms cubic-bezier(0.65, 0, 0.35, 1), color 200ms ease;
+}
+.strike[data-done='true'] {
+  background-size: 100% 1.5px;
+}
+
+/* A reminder that comes due lets its row glow twice. */
+@keyframes nudge-flash {
+  0% {
+    box-shadow: 0 0 0 0 rgb(31 124 246 / 0.55);
+  }
+  100% {
+    box-shadow: 0 0 0 14px rgb(31 124 246 / 0);
+  }
+}
+[data-flash='true'] {
+  animation: nudge-flash 1.2s var(--ease-out-soft) 2;
+}
+
+/* The app lifts in on the first paint. */
+@keyframes app-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+/* No fill mode: if the page is never painted (a hidden tab), the element keeps
+   its normal, visible style instead of staying at the first frame. */
+.app-enter {
+  animation: app-enter 340ms var(--ease-out-soft);
+}
+
+/* One light glint across the page icon on open. It goes on the coloured chip,
+   because a white sweep over white title text on a pale sky cannot be seen. */
+@keyframes chip-glint {
+  from {
+    background-position: -160% 0;
+  }
+  to {
+    background-position: 260% 0;
+  }
+}
+.chip-glint {
+  position: relative;
+  display: grid;
+  overflow: hidden;
+  border-radius: 10px;
+}
+.chip-glint::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: linear-gradient(100deg, transparent 35%, rgb(255 255 255 / 0.7) 50%, transparent 65%);
+  background-repeat: no-repeat;
+  background-size: 220% 100%;
+  animation: chip-glint 900ms var(--ease-out-soft) 220ms;
+}
+
+/* A task that moved lands with a short highlight. */
+@keyframes row-arrive {
+  from {
+    opacity: 0.4;
+    transform: scale(0.96) translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+[data-arrive='true'] {
+  animation: row-arrive 340ms var(--ease-out-soft);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+  }
+}
+
+/* Style guide only: show interaction states without a pointer. */
+.sg-hover > * {
+  filter: brightness(0.94);
+}
+.sg-focus > * {
+  outline: 2px solid var(--color-inbox) !important;
+  outline-offset: 2px;
+}
+.sg-active > * {
+  transform: scale(0.97);
+}
+
+/*
+  Dark mode. The same layout, with dark surfaces and light text. The scenery
+  behind is dimmed, so the glass panels still read as glass.
+*/
+html[data-theme='dark'] {
+  color-scheme: dark;
+  --color-ink: #e9edf3;
+  --color-ink-2: #c7ced9;
+  --color-muted: #9aa3b0;
+  --color-faint: #6d7683;
+  --color-line: #2b313a;
+  --color-line-strong: #3a424e;
+  --color-hover: #232830;
+  --color-active: #2b313a;
+  --color-paper: #232830;
+  --color-field: #1b1f26;
+}
+
+html[data-theme='dark'] .scenery {
+  filter: brightness(0.55) saturate(0.9);
+}
+
+/* The accent and status inks are dark shades for white paper; on dark
+   surfaces they need to be lighter to stay readable. */
+html[data-theme='dark'] .text-inbox-ink {
+  color: var(--color-inbox-2);
+}
+html[data-theme='dark'] .text-today-ink {
+  color: #ffc266;
+}
+html[data-theme='dark'] .text-upcoming-ink {
+  color: #d9a3f7;
+}
+html[data-theme='dark'] .text-danger-ink {
+  color: #ff9c9c;
+}
+html[data-theme='dark'] .text-success-ink {
+  color: #7fe3a6;
+}
+
+html[data-theme='dark'] .frost {
+  background:
+    radial-gradient(120% 120% at 16% -30%, rgb(255 255 255 / 0.14), rgb(255 255 255 / 0) 58%),
+    linear-gradient(158deg, rgb(26 30 37 / 0.74), rgb(19 22 28 / 0.8) 55%, rgb(24 28 35 / 0.76));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.14),
+    inset 0 -1px 0 rgb(255 255 255 / 0.06),
+    0 0 0 0.5px rgb(0 0 0 / 0.5),
+    0 10px 26px -16px rgb(0 0 0 / 0.8);
+}
+
+html[data-theme='dark'] .glass {
+  background:
+    radial-gradient(120% 120% at 16% -30%, rgb(255 255 255 / 0.12), rgb(255 255 255 / 0) 58%),
+    linear-gradient(158deg, rgb(26 30 37 / 0.8), rgb(19 22 28 / 0.84) 55%, rgb(24 28 35 / 0.82));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.12),
+    inset 0 -1px 0 rgb(255 255 255 / 0.05),
+    0 0 0 0.5px rgb(0 0 0 / 0.5),
+    0 12px 30px -18px rgb(0 0 0 / 0.85);
+}
+
+html[data-theme='dark'] .glass-panel {
+  background:
+    radial-gradient(110% 90% at 8% -20%, rgb(255 255 255 / 0.1), rgb(255 255 255 / 0) 62%),
+    linear-gradient(165deg, rgb(24 28 35 / 0.9), rgb(18 21 27 / 0.92) 60%, rgb(22 26 32 / 0.9));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.12),
+    0 0 0 0.5px rgb(0 0 0 / 0.55),
+    0 30px 70px -30px rgb(0 0 0 / 0.9);
+}
+
+html[data-theme='dark'] .glass-sheet {
+  background:
+    radial-gradient(100% 70% at 10% -15%, rgb(255 255 255 / 0.08), rgb(255 255 255 / 0) 60%),
+    linear-gradient(170deg, rgb(27 31 38 / 0.98), rgb(21 24 30 / 0.97));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.12),
+    0 0 0 0.5px rgb(0 0 0 / 0.6),
+    0 30px 70px -30px rgb(0 0 0 / 0.9);
+}
+
+@supports not ((backdrop-filter: blur(2px)) or (-webkit-backdrop-filter: blur(2px))) {
+  html[data-theme='dark'] .glass,
+  html[data-theme='dark'] .glass-panel,
+  html[data-theme='dark'] .glass-sheet,
+  html[data-theme='dark'] .frost {
+    background: rgb(24 28 35 / 0.97);
+  }
+}
+
+/*
+  hit-40: grows the pointer target to at least 40×40 without changing the
+  visual size (touch targets on phones). Uses ::after, so ::before stays free.
+*/
+@utility hit-40 {
+  position: relative;
+  &::after {
+    content: '';
+    position: absolute;
+    top: min(0px, calc(50% - 20px));
+    bottom: min(0px, calc(50% - 20px));
+    left: min(0px, calc(50% - 20px));
+    right: min(0px, calc(50% - 20px));
+  }
+}

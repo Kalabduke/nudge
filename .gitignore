@@ -1,0 +1,17 @@
+node_modules
+dist
+release
+android/.gradle
+android/app/build
+android/build
+android/local.properties
+.wrangler
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.DS_Store
+*.log
+
+# Android signing secrets
+android/keystore.properties
+android/*.jks

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#63b3ff"/>
+      <stop offset="0.55" stop-color="#1f7cf6"/>
+      <stop offset="1" stop-color="#0a5cd4"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.30"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="card">
+      <rect width="1024" height="1024" rx="232"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#card)">
+    <rect width="1024" height="1024" fill="url(#sky)"/>
+    <ellipse cx="512" cy="238" rx="560" ry="330" fill="url(#shine)"/>
+  </g>
+  <path d="M300 522 L434 656 L724 356" fill="none" stroke="#ffffff" stroke-width="92" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,168 @@
+// Task reminders. Each task can carry its own reminder moment, set inside the
+// task details.
+//
+// The Android app also hands the reminders to AlarmManager through Capacitor's
+// local notifications, so a reminder still arrives when the app is closed.
+// In the browser and the desktop app a reminder shows while Nudge is open.
+
+import type { Task } from '../app/store'
+import { shortLabel } from './dates'
+
+export type PlannedReminder = {
+  id: number
+  taskId: string
+  title: string
+  body: string
+  at: Date
+}
+
+const MAX_REMINDERS = 100
+
+/** How long after the moment a reminder is set for: five minutes. */
+export const DEFAULT_REMINDER_DELAY = 5 * 60 * 1000
+
+const when = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+
+/** A short label for a reminder moment, e.g. "Dec 12, 9:05 AM". */
+export function reminderLabel(at: number): string {
+  return when.format(new Date(at))
+}
+
+/** A stable Android notification id for a task id. */
+export function reminderId(taskId: string): number {
+  let hash = 0
+  for (let i = 0; i < taskId.length; i++) hash = (hash * 31 + taskId.charCodeAt(i)) | 0
+  return (Math.abs(hash) % 2_000_000_000) + 1
+}
+
+/** The one line a reminder says: the first note line, else the due date. */
+export function reminderBody(task: Task): string {
+  if (task.notes.trim()) return task.notes.trim().split('\n')[0].slice(0, 160)
+  return task.due ? `Due ${shortLabel(task.due).toLowerCase()}` : 'Nudge reminder'
+}
+
+/** The soonest reminder still ahead, or null when there is none. */
+export function nextReminderAt(tasks: Task[], now = Date.now()): number | null {
+  let next: number | null = null
+  for (const task of tasks) {
+    if (task.done || task.remindAt === null || task.remindAt <= now) continue
+    if (next === null || task.remindAt < next) next = task.remindAt
+  }
+  return next
+}
+
+/** Every open task with a reminder in the future, soonest first. */
+export function planReminders(tasks: Task[], now = new Date()): PlannedReminder[] {
+  return tasks
+    .filter((task) => !task.done && task.remindAt !== null && task.remindAt > now.getTime())
+    .map((task) => ({
+      id: reminderId(task.id),
+      taskId: task.id,
+      title: task.title,
+      body: reminderBody(task),
+      at: new Date(task.remindAt!),
+    }))
+    .sort((a, b) => a.at.getTime() - b.at.getTime())
+    .slice(0, MAX_REMINDERS)
+}
+
+/** True in the Android app (Capacitor), false in the browser and on the desktop. */
+export function isNativeApp(): boolean {
+  const capacitor = (window as Window & { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor
+  return capacitor?.isNativePlatform?.() === true
+}
+
+/** Ask the browser for permission to show notifications, once. */
+export function askNotificationPermission(): void {
+  if (isNativeApp() || typeof Notification === 'undefined') return
+  if (Notification.permission === 'default') void Notification.requestPermission()
+}
+
+/** True when this browser has allowed notifications for Nudge. */
+export function canNotify(): boolean {
+  return !isNativeApp() && typeof Notification !== 'undefined' && Notification.permission === 'granted'
+}
+
+/**
+ * Show a reminder as a system notification. It goes through the service worker
+ * when there is one, because Chrome on Android only accepts that route.
+ */
+export async function showWebNotification(title: string, body: string, tag: string): Promise<void> {
+  if (!canNotify()) return
+  try {
+    const registration = await navigator.serviceWorker?.getRegistration()
+    if (registration) {
+      await registration.showNotification(title, {
+        body,
+        tag,
+        icon: '/icons/icon-192.png',
+        badge: '/icons/icon-192.png',
+        data: { url: '/' },
+      })
+      return
+    }
+  } catch {
+    /* fall through to the page notification */
+  }
+  try {
+    new Notification(title, { body, tag })
+  } catch {
+    /* some browsers block the constructor */
+  }
+}
+
+type LocalNotificationsModule = (typeof import('@capacitor/local-notifications'))['LocalNotifications']
+
+async function loadPlugin(): Promise<LocalNotificationsModule | null> {
+  if (!isNativeApp()) return null
+  try {
+    const { LocalNotifications } = await import('@capacitor/local-notifications')
+    return LocalNotifications
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Replace the pending Android reminders with the ones the current tasks need.
+ * Asks for the notification permission the first time a reminder is set.
+ */
+export async function syncReminders(tasks: Task[]): Promise<void> {
+  const LocalNotifications = await loadPlugin()
+  if (!LocalNotifications) return
+
+  try {
+    const pending = await LocalNotifications.getPending()
+    if (pending.notifications.length) await LocalNotifications.cancel({ notifications: pending.notifications })
+
+    const planned = planReminders(tasks)
+    if (!planned.length) return
+
+    let permission = await LocalNotifications.checkPermissions()
+    if (permission.display !== 'granted') permission = await LocalNotifications.requestPermissions()
+    if (permission.display !== 'granted') return
+
+    await LocalNotifications.createChannel({
+      id: 'reminders',
+      name: 'Task reminders',
+      description: 'One reminder at the time set inside each task',
+      importance: 4,
+      visibility: 1,
+      vibration: true,
+    })
+
+    await LocalNotifications.schedule({
+      notifications: planned.map((reminder) => ({
+        id: reminder.id,
+        title: reminder.title,
+        body: reminder.body,
+        channelId: 'reminders',
+        smallIcon: 'ic_stat_tasky',
+        schedule: { at: reminder.at, allowWhileIdle: true },
+        extra: { taskId: reminder.taskId },
+      })),
+    })
+  } catch {
+    // Reminders are a bonus: never break the app because of them.
+  }
+}
