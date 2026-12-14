@@ -1,4 +1,4 @@
-import { Check, ExternalLink, LogOut, RefreshCw } from 'lucide-react'
+import { Check, CloudOff, ExternalLink, LogOut, RefreshCw } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '../components/Button'
@@ -186,8 +186,14 @@ export function AccountPanel({ user, config, status, onSignedIn, onSignOut, onSy
             <p className="truncate text-[12.5px] text-muted">{user.username ?? (user.provider === 'telegram' ? 'Telegram account' : 'Google account')}</p>
           </div>
           <span className="flex items-center gap-1 text-[12.5px] text-muted">
-            {status === 'syncing' ? <RefreshCw size={13} className="animate-spin" aria-hidden /> : status === 'error' ? null : <Check size={14} className="text-success-ink" aria-hidden />}
-            {status === 'syncing' ? 'Syncing' : status === 'error' ? 'Not saved' : 'Synced'}
+            {status === 'syncing' ? (
+              <RefreshCw size={13} className="animate-spin" aria-hidden />
+            ) : status === 'offline' ? (
+              <CloudOff size={14} className="text-muted" aria-hidden />
+            ) : status === 'error' ? null : (
+              <Check size={14} className="text-success-ink" aria-hidden />
+            )}
+            {status === 'syncing' ? 'Syncing' : status === 'offline' ? 'Offline' : status === 'error' ? 'Not saved' : 'Synced'}
           </span>
         </div>
         <div className="mt-2 flex flex-wrap gap-2">
@@ -198,6 +204,11 @@ export function AccountPanel({ user, config, status, onSignedIn, onSignOut, onSy
             <LogOut size={14} /> Sign out
           </Button>
         </div>
+        {status === 'offline' && (
+          <p className="mt-2 rounded-[12px] border border-line px-3 py-2 text-[13px] leading-snug text-muted">
+            Saved on this device. Your changes will sync automatically when you're back online.
+          </p>
+        )}
         {status === 'error' && syncError && (
           <p role="alert" className="mt-2 rounded-[12px] bg-danger/8 px-3 py-2 text-[13px] leading-snug text-danger-ink">
             {syncError}

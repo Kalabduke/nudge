@@ -22,6 +22,7 @@ export type RemoteData = {
 }
 
 const TOKEN_KEY = 'tasky:token'
+const USER_KEY = 'tasky:user'
 /** The packaged apps are not served by the Worker, so they call the live site. */
 export const PRODUCTION_ORIGIN = 'https://tasky-ovgbgk.freebuff.site'
 
@@ -35,7 +36,7 @@ function nativeApp(): boolean {
 }
 
 function apiBase(): string {
-  const configured = import.meta.env.VITE_API_BASE
+  const configured = import.meta.env?.VITE_API_BASE
   if (configured) return configured.replace(/\/$/, '')
   if (nativeApp() || location.protocol === 'tasky:') return PRODUCTION_ORIGIN
   return ''
@@ -61,6 +62,44 @@ function setToken(token: string | null): void {
   } catch {
     /* storage blocked: sign-in lasts this session only */
   }
+}
+
+export function loadCachedUser(): AccountUser | null {
+  if (!getToken()) return null
+  try {
+    const raw = localStorage.getItem(USER_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<AccountUser>
+    if (typeof parsed?.name === 'string' && (parsed.provider === 'google' || parsed.provider === 'telegram')) {
+      return {
+        name: parsed.name,
+        username: typeof parsed.username === 'string' ? parsed.username : null,
+        photo: typeof parsed.photo === 'string' ? parsed.photo : null,
+        provider: parsed.provider,
+      }
+    }
+  } catch {
+    /* ignore corrupt storage */
+  }
+  return null
+}
+
+export function saveCachedUser(user: AccountUser | null): void {
+  try {
+    if (user) localStorage.setItem(USER_KEY, JSON.stringify(user))
+    else localStorage.removeItem(USER_KEY)
+  } catch {
+    /* storage blocked */
+  }
+}
+
+export function isNetworkError(error: unknown): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true
+  if (error && typeof error === 'object' && typeof (error as { status?: number }).status === 'number') {
+    const status = (error as { status: number }).status
+    return status >= 500
+  }
+  return error instanceof TypeError || (error instanceof Error && /network|fetch|offline|load failed/i.test(error.message))
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -93,18 +132,44 @@ export async function fetchConfig(): Promise<ServerConfig | null> {
   }
 }
 
-export async function fetchMe(): Promise<AccountUser | null> {
-  if (!getToken()) return null
-  try {
-    return (await request<{ user: AccountUser | null }>('/api/me')).user
-  } catch {
-    return null
+export type MeCheck = { status: 'ok'; user: AccountUser } | { status: 'signed_out' } | { status: 'offline' }
+
+/** Verify the saved session against /api/me while preserving signed-in state when offline. */
+export async function checkMe(): Promise<MeCheck> {
+  if (!getToken()) {
+    saveCachedUser(null)
+    return { status: 'signed_out' }
   }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return { status: 'offline' }
+  try {
+    const res = await request<{ user: AccountUser | null }>('/api/me')
+    if (res.user) {
+      saveCachedUser(res.user)
+      return { status: 'ok', user: res.user }
+    }
+    setToken(null)
+    saveCachedUser(null)
+    return { status: 'signed_out' }
+  } catch (error) {
+    const status = (error as { status?: number })?.status
+    if (status === 401 || status === 403) {
+      setToken(null)
+      saveCachedUser(null)
+      return { status: 'signed_out' }
+    }
+    return { status: 'offline' }
+  }
+}
+
+export async function fetchMe(): Promise<AccountUser | null> {
+  const res = await checkMe()
+  return res.status === 'ok' ? res.user : null
 }
 
 export async function signInWithTelegram(data: Record<string, unknown>): Promise<AccountUser> {
   const answer = await request<{ user: AccountUser; token: string }>('/api/auth/telegram', { method: 'POST', body: JSON.stringify(data) })
   setToken(answer.token)
+  saveCachedUser(answer.user)
   return answer.user
 }
 
@@ -139,6 +204,7 @@ export async function claimBrowserLogin(
   })
   if (answer.status === 'ok') {
     setToken(answer.token)
+    saveCachedUser(answer.user)
     return { status: 'ok', user: answer.user }
   }
   return { status: 'pending' }
@@ -147,6 +213,7 @@ export async function claimBrowserLogin(
 export async function signInWithGoogle(credential: string): Promise<AccountUser> {
   const answer = await request<{ user: AccountUser; token: string }>('/api/auth/google', { method: 'POST', body: JSON.stringify({ credential }) })
   setToken(answer.token)
+  saveCachedUser(answer.user)
   return answer.user
 }
 
@@ -155,6 +222,7 @@ export async function signOut(): Promise<void> {
     await request('/api/auth/logout', { method: 'POST' })
   } finally {
     setToken(null)
+    saveCachedUser(null)
   }
 }
 

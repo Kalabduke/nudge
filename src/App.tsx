@@ -36,7 +36,7 @@ import { Toast, type ToastData } from './components/Toast'
 import { UpdateBar } from './components/UpdateBar'
 import { isOverlayOpen } from './components/useOverlay'
 import { BACKGROUND_PHOTO, COPY, DATE_FILTERS, LIST_EMPTY, SCENES, SMART_LISTS, type SceneId, type Tone } from './data'
-import { fetchConfig, fetchMe, fetchRemote, pushRemote, signOut as signOutAccount, type AccountUser, type ServerConfig } from './lib/account'
+import { checkMe, fetchConfig, fetchRemote, isNetworkError, loadCachedUser, pushRemote, signOut as signOutAccount, type AccountUser, type ServerConfig } from './lib/account'
 import { clearBackground, loadBackground, saveBackground } from './lib/background'
 import { shortLabel, todayKey, type DateBucket } from './lib/dates'
 
@@ -138,10 +138,15 @@ export function App() {
   const [slide, setSlide] = useState(1)
   const [toast, setToast] = useState<ToastData | null>(null)
   const [photo, setPhoto] = useState<string | null>(null)
-  const [account, setAccount] = useState<AccountUser | null>(null)
+  const [account, setAccount] = useState<AccountUser | null>(() => loadCachedUser())
   const [accountConfig, setAccountConfig] = useState<ServerConfig | null>(null)
-  const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error' | 'offline'>('idle')
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error' | 'offline'>(() =>
+    loadCachedUser() && typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'idle',
+  )
   const [syncError, setSyncError] = useState<string | null>(null)
+  const accountRef = useRef(account)
+  accountRef.current = account
+  const sessionVerified = useRef(false)
   const syncBase = useRef<SyncSnapshot | null | undefined>(undefined)
   if (syncBase.current === undefined) syncBase.current = loadSyncSnapshot()
   const stateRef = useRef(state)
@@ -572,11 +577,36 @@ export function App() {
     lastPullAt.current = Date.now()
   }, [])
 
+  const ensureSession = useCallback(async (): Promise<boolean> => {
+    const res = await checkMe()
+    if (res.status === 'signed_out') {
+      sessionVerified.current = true
+      syncBase.current = null
+      saveSyncSnapshot(null)
+      lastPullAt.current = 0
+      setAccount(null)
+      setSyncError(null)
+      setSyncStatus('idle')
+      return false
+    }
+    if (res.status === 'offline') {
+      if (accountRef.current) {
+        setSyncError(null)
+        setSyncStatus('offline')
+      }
+      return false
+    }
+    sessionVerified.current = true
+    setAccount(res.user)
+    return true
+  }, [])
+
   const pullFromServer = useCallback(
-    async (quiet: boolean): Promise<'pulled' | 'merged' | 'noop' | 'pushed'> => {
+    async (_quiet: boolean): Promise<'pulled' | 'merged' | 'noop' | 'pushed' | 'offline'> => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        if (!quiet) setSyncStatus('offline')
-        return 'noop'
+        setSyncError(null)
+        setSyncStatus('offline')
+        return 'offline'
       }
       const remote = await fetchRemote()
       lastPullAt.current = Date.now()
@@ -636,6 +666,7 @@ export function App() {
 
   const signedIn = useCallback(
     async (user: AccountUser) => {
+      sessionVerified.current = true
       setAccount(user)
       setSyncStatus('syncing')
       setSyncError(null)
@@ -665,8 +696,13 @@ export function App() {
           setSyncStatus('synced')
         })
       } catch (error) {
-        setSyncStatus('error')
-        setSyncError(syncReason(error))
+        if (isNetworkError(error)) {
+          setSyncStatus('offline')
+          setSyncError(null)
+        } else {
+          setSyncStatus('error')
+          setSyncError(syncReason(error))
+        }
         notify('Signed in, but your tasks did not sync.')
       }
     },
@@ -679,6 +715,7 @@ export function App() {
     } catch {
       /* the cookie may already be gone */
     }
+    sessionVerified.current = false
     syncBase.current = null
     saveSyncSnapshot(null)
     lastPullAt.current = 0
@@ -692,31 +729,48 @@ export function App() {
     setSyncStatus('syncing')
     setSyncError(null)
     try {
-      const outcome = await runSync(() => pullFromServer(false))
-      if (outcome === 'pulled') notify('Loaded the newest tasks from your account.')
+      const outcome = await runSync(async () => {
+        if (!sessionVerified.current) {
+          const ok = await ensureSession()
+          if (!ok) return 'offline' as const
+        }
+        return await pullFromServer(false)
+      })
+      if (outcome === 'offline') notify("You're offline. Changes stay on this device and will sync automatically when online.")
+      else if (outcome === 'pulled') notify('Loaded the newest tasks from your account.')
       else if (outcome === 'merged') notify('Merged changes from both devices.')
       else notify('Your tasks are saved to your account.')
     } catch (error) {
-      setSyncStatus('error')
-      setSyncError(syncReason(error))
-      notify(`Could not sync. ${syncReason(error)}`)
-    }
-  }, [account, notify, pullFromServer, runSync])
-
-  // Sign back in on start, and fetch the account's newest tasks.
-  useEffect(() => {
-    void fetchConfig().then(setAccountConfig)
-    void fetchMe().then(async (user) => {
-      if (!user) return
-      setAccount(user)
-      setSyncStatus('syncing')
-      try {
-        await runSync(() => pullFromServer(true))
-      } catch {
+      if (isNetworkError(error)) {
         setSyncStatus('offline')
+        setSyncError(null)
+        notify("You're offline. Changes stay on this device and will sync automatically when online.")
+      } else {
+        setSyncStatus('error')
+        setSyncError(syncReason(error))
+        notify(`Could not sync. ${syncReason(error)}`)
+      }
+    }
+  }, [account, ensureSession, notify, pullFromServer, runSync])
+
+  // Verify the cached session on start and fetch the account's newest tasks.
+  // If offline on launch, keep the cached account so edits queue and sync once online.
+  useEffect(() => {
+    void fetchConfig().then((cfg) => {
+      if (cfg) setAccountConfig(cfg)
+    })
+    void runSync(async () => {
+      try {
+        const ok = await ensureSession()
+        if (ok) await pullFromServer(true)
+      } catch (error) {
+        if (accountRef.current && isNetworkError(error)) {
+          setSyncError(null)
+          setSyncStatus('offline')
+        }
       }
     })
-  }, [pullFromServer, runSync])
+  }, [ensureSession, pullFromServer, runSync])
 
   // Push changes after a short pause, checking remote first if needed so another device's task is never overwritten.
   const currentSyncKey = syncKey(state)
@@ -726,12 +780,26 @@ export function App() {
       setSyncStatus((status) => (status === 'syncing' ? 'synced' : status))
       return
     }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setSyncError(null)
+      setSyncStatus('offline')
+      return
+    }
     let cancelled = false
     setSyncStatus('syncing')
     const timer = window.setTimeout(() => {
       void runSync(async () => {
         if (cancelled) return
         try {
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            setSyncError(null)
+            setSyncStatus('offline')
+            return
+          }
+          if (!sessionVerified.current) {
+            const ok = await ensureSession()
+            if (!ok) return
+          }
           const latest = stateRef.current
           const base = syncBase.current ?? null
           if (base && syncKey(latest) === base.key) {
@@ -748,8 +816,13 @@ export function App() {
           setSyncStatus('synced')
         } catch (error) {
           if (cancelled) return
-          setSyncStatus('error')
-          setSyncError(syncReason(error))
+          if (isNetworkError(error)) {
+            setSyncError(null)
+            setSyncStatus('offline')
+          } else {
+            setSyncStatus('error')
+            setSyncError(syncReason(error))
+          }
         }
       })
     }, 1200)
@@ -757,32 +830,63 @@ export function App() {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [account, currentSyncKey, pullFromServer, recordSnapshot, runSync])
+  }, [account, currentSyncKey, ensureSession, pullFromServer, recordSnapshot, runSync])
 
-  // Auto-sync across devices: poll while visible/online and pull immediately on wake or iOS PWA resume.
+  // Auto-sync across devices: poll while visible/online, reflect offline immediately,
+  // and verify + sync automatically on reconnect or iOS Home Screen PWA resume.
   useEffect(() => {
     if (!account) return
-    const pullQuiet = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-      void runSync(() => pullFromServer(true)).catch(() => {
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) setSyncStatus('offline')
+    const pullQuiet = (allowHidden = false) => {
+      if (!allowHidden && typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setSyncError(null)
+        setSyncStatus('offline')
+        return
+      }
+      if (!accountConfig) {
+        void fetchConfig().then((cfg) => {
+          if (cfg) setAccountConfig(cfg)
+        })
+      }
+      void runSync(async () => {
+        try {
+          if (!sessionVerified.current) {
+            const ok = await ensureSession()
+            if (!ok) return
+          }
+          await pullFromServer(true)
+        } catch (error) {
+          if (isNetworkError(error)) {
+            setSyncError(null)
+            setSyncStatus('offline')
+          }
+        }
       })
     }
-    window.addEventListener('focus', pullQuiet)
-    window.addEventListener('pageshow', pullQuiet)
-    window.addEventListener('online', pullQuiet)
-    document.addEventListener('visibilitychange', pullQuiet)
-    document.addEventListener('resume', pullQuiet)
-    const timer = window.setInterval(pullQuiet, SYNC_POLL_MS)
+    const onOnline = () => pullQuiet(true)
+    const onOffline = () => {
+      if (!accountRef.current) return
+      setSyncError(null)
+      setSyncStatus('offline')
+    }
+    const onWake = () => pullQuiet(false)
+    window.addEventListener('focus', onWake)
+    window.addEventListener('pageshow', onWake)
+    window.addEventListener('online', onOnline)
+    window.addEventListener('offline', onOffline)
+    document.addEventListener('visibilitychange', onWake)
+    document.addEventListener('resume', onWake)
+    const timer = window.setInterval(() => pullQuiet(false), SYNC_POLL_MS)
     return () => {
-      window.removeEventListener('focus', pullQuiet)
-      window.removeEventListener('pageshow', pullQuiet)
-      window.removeEventListener('online', pullQuiet)
-      document.removeEventListener('visibilitychange', pullQuiet)
-      document.removeEventListener('resume', pullQuiet)
+      window.removeEventListener('focus', onWake)
+      window.removeEventListener('pageshow', onWake)
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('offline', onOffline)
+      document.removeEventListener('visibilitychange', onWake)
+      document.removeEventListener('resume', onWake)
       window.clearInterval(timer)
     }
-  }, [account, pullFromServer, runSync])
+  }, [account, accountConfig, ensureSession, pullFromServer, runSync])
 
   // A shared list link adds a copy of that list, once.
   const sharedDone = useRef(false)

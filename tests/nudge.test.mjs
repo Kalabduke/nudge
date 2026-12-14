@@ -405,3 +405,52 @@ test('PUT /api/data prunes completed reminders across all push_devices for the s
   ).json()
   assert.equal(status.status.reminders, 0)
 })
+
+test('postbuild injects all client chunks into dist/client/sw.js and checkMe keeps session while offline', async () => {
+  const swText = fs.readFileSync(path.join(ROOT, 'dist/client/sw.js'), 'utf8')
+  assert.match(swText, /nudge-shell-[0-9a-f]{10}/)
+  assert.match(swText, /\/assets\/index-[^"]+\.js/)
+  assert.match(swText, /\/assets\/TaskDrawer-[^"]+\.js/)
+  assert.match(swText, /\/assets\/SettingsSheet-[^"]+\.js/)
+
+  const store = new Map([
+    ['tasky:token', 'tok-123'],
+    ['tasky:user', JSON.stringify({ name: 'Kaleab Abduke', username: null, photo: null, provider: 'google' })],
+  ])
+  const origWindow = globalThis.window
+  const origStorage = globalThis.localStorage
+  const origLocation = globalThis.location
+  const origFetch = globalThis.fetch
+
+  try {
+    globalThis.localStorage = {
+      getItem: (k) => store.get(k) ?? null,
+      setItem: (k, v) => store.set(k, v),
+      removeItem: (k) => store.delete(k),
+    }
+    globalThis.window = { location: { origin: 'https://tasky-ovgbgk.freebuff.site' } }
+    globalThis.location = { protocol: 'https:' }
+
+    const { checkMe, loadCachedUser } = await loadTsModule('src/lib/account.ts')
+    assert.equal(loadCachedUser()?.name, 'Kaleab Abduke')
+
+    globalThis.fetch = async () => {
+      throw new TypeError('Load failed')
+    }
+    const off = await checkMe()
+    assert.equal(off.status, 'offline')
+    assert.equal(store.get('tasky:token'), 'tok-123')
+    assert.equal(loadCachedUser()?.name, 'Kaleab Abduke')
+
+    globalThis.fetch = async () => new Response(JSON.stringify({ user: null }), { status: 200 })
+    const out = await checkMe()
+    assert.equal(out.status, 'signed_out')
+    assert.equal(store.has('tasky:token'), false)
+    assert.equal(store.has('tasky:user'), false)
+  } finally {
+    globalThis.fetch = origFetch
+    globalThis.window = origWindow
+    globalThis.localStorage = origStorage
+    globalThis.location = origLocation
+  }
+})

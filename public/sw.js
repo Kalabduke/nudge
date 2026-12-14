@@ -1,6 +1,6 @@
-// Nudge's service worker. It caches the app shell so the installed app opens
-// fast and keeps working offline. Bump CACHE when the shell files change.
-const CACHE = 'tasky-shell-v10'
+// Nudge's service worker. It precaches the full app shell and lazy chunks so
+// the installed Home Screen app opens and edits offline, then syncs when online.
+const CACHE = 'tasky-shell-v11'
 const SHELL = [
   '/',
   '/manifest.webmanifest',
@@ -14,7 +14,7 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE)
-      .then((cache) => cache.addAll(SHELL))
+      .then((cache) => cache.addAll(SHELL).catch(() => Promise.allSettled(SHELL.map((url) => cache.add(url)))))
       .then(() => self.skipWaiting()),
   )
 })
@@ -23,7 +23,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE && key !== 'nudge-push').map((key) => caches.delete(key))))
       .then(() => self.clients.claim()),
   )
 })
@@ -34,21 +34,35 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url)
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/') || url.pathname === '/version.json') return
 
-  // Pages: try the network, fall back to the cached shell when offline.
+  // Pages: try the network with a fast timeout so offline / flaky cellular opens the cached Home Screen shell at once.
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
-        .then((response) => {
-          const copy = response.clone()
-          caches.open(CACHE).then((cache) => cache.put('/', copy))
-          return response
-        })
-        .catch(async () => (await caches.match('/')) || (await caches.match(request)) || Response.error()),
+      (async () => {
+        const cached = (await caches.match('/')) || (await caches.match(request))
+        const netPromise = fetch(request)
+          .then(async (response) => {
+            if (response && response.ok) {
+              const cache = await caches.open(CACHE)
+              await cache.put('/', response.clone())
+            }
+            return response
+          })
+          .catch(() => null)
+        if (!cached) {
+          const net = await netPromise
+          return net || Response.error()
+        }
+        const quick = await Promise.race([
+          netPromise,
+          new Promise((resolve) => setTimeout(() => resolve(null), 2500)),
+        ])
+        return quick || cached
+      })(),
     )
     return
   }
 
-  // Assets: cache first (built file names are unique), then network.
+  // Assets: cache first (built file names are hashed), then network + backfill cache.
   event.respondWith(
     caches.match(request).then((hit) => {
       if (hit) return hit
