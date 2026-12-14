@@ -1,7 +1,7 @@
 {
   "name": "nudge",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.1",
   "description": "Nudge — a calm to-do list with smart lists, due dates, tags and reminders.",
   "author": "Nudge",
   "type": "module",
@@ -14,7 +14,8 @@
     "appimage": "vite build && node scripts/postbuild.mjs && electron-builder --linux AppImage",
     "windows": "vite build && node scripts/postbuild.mjs && electron-builder --win nsis",
     "android:sync": "vite build && node scripts/postbuild.mjs && cap sync android",
-    "apk": "vite build && node scripts/postbuild.mjs && cap sync android && cd android && ./gradlew assembleRelease && cd .. && cp android/app/build/outputs/apk/release/app-release.apk release/Nudge-1.0-android.apk"
+    "apk": "vite build && node scripts/postbuild.mjs && cap sync android && cd android && ./gradlew assembleRelease && cd .. && cp android/app/build/outputs/apk/release/app-release.apk release/Nudge-1.0-android.apk",
+    "release": "node scripts/publish-update.mjs"
   },
   "dependencies": {
     "@capacitor/android": "9",
@@ -22,6 +23,7 @@
     "@capacitor/filesystem": "9",
     "@capacitor/local-notifications": "9",
     "@capacitor/share": "9",
+    "electron-updater": "^6.8.11",
     "hono": "^4.13.0",
     "kenat": "^4.0.3",
     "lucide-react": "^1.60.0",
@@ -48,26 +50,56 @@
     "appId": "app.tasky.desktop",
     "productName": "Nudge",
     "asar": false,
-    "files": ["electron/**", "dist/client/**", "package.json"],
+    "files": [
+      "electron/**",
+      "dist/client/**",
+      "package.json"
+    ],
     "directories": {
       "output": "release"
     },
     "linux": {
-      "target": ["AppImage"],
+      "target": [
+        "AppImage",
+        "deb",
+        "rpm"
+      ],
       "category": "Utility",
       "icon": "public/icons/icon-512.png",
-      "artifactName": "Nudge-${version}-${arch}.AppImage"
+      "artifactName": "Nudge-${version}-${arch}.${ext}"
     },
     "win": {
-      "target": ["nsis"],
+      "target": [
+        "nsis"
+      ],
       "icon": "build/icon.ico",
       "signAndEditExecutable": false,
       "artifactName": "Nudge-Setup-${version}.${ext}"
     },
     "nsis": {
       "oneClick": false,
+      "perMachine": false,
       "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Nudge",
+      "uninstallDisplayName": "Nudge",
       "artifactName": "Nudge-Setup-${version}.${ext}"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "Kalabduke",
+      "repo": "nudge",
+      "releaseType": "release"
+    },
+    "rpm": {
+      "maintainer": "Nudge"
+    },
+    "deb": {
+      "maintainer": "Nudge"
+    },
+    "appImage": {
+      "artifactName": "Nudge-${version}-${arch}.AppImage"
     }
   }
 }

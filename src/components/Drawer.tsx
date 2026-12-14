@@ -35,7 +35,7 @@ export function Drawer({ open, onClose, label, children }: Props) {
             aria-modal="true"
             aria-label={label}
             tabIndex={-1}
-            className="glass-sheet fixed inset-y-0 right-0 z-50 flex w-full max-w-[420px] flex-col outline-none sm:inset-y-3 sm:right-3 sm:rounded-[22px]"
+            className="glass-sheet fixed top-0 right-0 bottom-[var(--keyboard-height,0px)] z-50 flex w-full max-w-[420px] flex-col outline-none sm:top-3 sm:right-3 sm:bottom-3 sm:rounded-[22px]"
             initial={{ x: '105%' }}
             animate={{ x: 0 }}
             exit={{ x: '105%' }}

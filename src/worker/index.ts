@@ -42,6 +42,24 @@ app.use('/api/*', async (c, next) => {
 app.get('/api/health', (c) => c.json({ ok: true }))
 app.all('/api/health', (c) => c.json({ error: 'Method not allowed' }, 405, { Allow: 'GET, HEAD' }))
 
+// ---- Desktop app updates ------------------------------------------------------
+// Redirect feed: /api/update/latest{,-linux}.yml -> the same file on the
+// matching GitHub Release. electron-updater follows the redirect either
+// way, so the 138 MB installer never passes through this Worker.
+// Publishing is automatic: `npm run release` builds, uploads the files to
+// GitHub (Kalabduke/nudge), and points this feed at that release. See
+// scripts/publish-update.mjs. Until the first release exists, these
+// endpoints answer 404, which the updater reads as "no update yet".
+const UPDATE_REPO_BASE = 'https://github.com/Kalabduke/nudge/releases/download'
+
+function updateFeed(c: { req: { path: string }; redirect: (url: string, status?: 301 | 302 | 303 | 307 | 308) => Response }, kind: 'linux' | 'win') {
+  const file = kind === 'linux' ? 'latest-linux.yml' : 'latest.yml'
+  return c.redirect(`${UPDATE_REPO_BASE}/latest/${file}`, 302)
+}
+
+app.get('/api/update/latest-linux.yml', (c) => updateFeed(c, 'linux'))
+app.get('/api/update/latest.yml', (c) => updateFeed(c, 'win'))
+
 app.get('/api/config', (c) => {
   const telegramToken = c.env.TELEGRAM_BOT_TOKEN
   const telegramBot = c.env.TELEGRAM_BOT_USERNAME?.replace(/^@/, '') ?? null

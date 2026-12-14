@@ -311,6 +311,19 @@ const monthName = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'num
 const pad = (n: number) => String(n).padStart(2, '0')
 
 /**
+ * Turn typed text into a valid hour or minute. Empty text keeps the old
+ * number. A number that is too big wraps: 75 minutes becomes 15. Any
+ * other good number comes back as a plain number; the box shows the
+ * padded form only when the user finished.
+ */
+function parseTimeText(raw: string, max: number, fallback: number): number {
+  const digits = raw.replace(/\D/g, '').slice(0, 2)
+  if (digits === '') return fallback
+  const n = Number(digits)
+  return n > max ? n % (max + 1) : n
+}
+
+/**
  * The time a brand-new reminder starts at: five minutes from now, on the task's
  * due day when the task has one.
  */
@@ -321,62 +334,83 @@ function defaultReminder(due: string | null): { day: string; hours: number; minu
 }
 
 /**
- * One part of the time. You can type any number, or use the arrows to step by
- * one. No native clock dialog opens, so the panel stays open.
+ * One part of the time. While you type, the box shows exactly your
+ * digits: `3` stays `3`, never `03`. The number is cleaned and padded
+ * only when you finish: you leave the box, or you tap Set reminder.
+ * The arrows step by one.
  */
 function TimeStepper({
-  value,
+  text,
   max,
   label,
-  onChange,
+  fallback,
+  onText,
+  onCommit,
 }: {
-  value: number
+  // The exact text in the box. It lives in ReminderPicker, so tapping
+  // Set reminder can read what you typed even if the box never blurred.
+  text: string
   max: number
   label: string
-  onChange: (value: number) => void
+  // The last finished number, used if the box is left empty.
+  fallback: number
+  onText: (text: string) => void
+  // Called with the clean number when the user finishes this box.
+  onCommit: (value: number) => void
 }) {
-  const [draft, setDraft] = useState(() => pad(value))
-  useEffect(() => {
-    setDraft(pad(value))
-  }, [value])
   const wrap = (n: number) => (n + max + 1) % (max + 1)
-  const clamp = (n: number) => Math.min(max, Math.max(0, n))
+  // The committed number this box should step from.
+  const base = parseTimeText(text, max, fallback)
 
-  const commit = (raw: string) => {
-    const digits = raw.replace(/\D/g, '').slice(0, 2)
-    const next = digits === '' ? value : clamp(Number(digits))
-    onChange(next)
-    setDraft(pad(next))
+  /** Finish this box: clean the number, pad it, and tell the parent. */
+  const finish = () => {
+    const clean = parseTimeText(text, max, fallback)
+    onText(pad(clean))
+    onCommit(clean)
   }
 
   // Typing two digits sets the time at once; the arrows still step by one.
-  const onType = (raw: string) => {
-    const digits = raw.replace(/\D/g, '').slice(0, 2)
-    const typed = Number(digits)
-    setDraft(digits)
-    if (digits !== '' && typed <= max) onChange(typed)
-  }
 
   return (
     <div className="flex flex-col items-center">
-      <IconButton label={`${label} up`} size="sm" className="text-ink-2" onClick={() => onChange(wrap(value + 1))}>
+      <IconButton
+        label={`${label} up`}
+        size="sm"
+        className="text-ink-2"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => {
+          const next = wrap(base + 1)
+          onText(pad(next))
+          onCommit(next)
+        }}
+      >
         <ChevronUp size={18} strokeWidth={2.4} />
       </IconButton>
       <input
-        value={draft}
+        value={text}
         aria-label={label}
         inputMode="numeric"
         autoComplete="off"
-        maxLength={2}
+        maxLength={4}
         onFocus={(e) => e.currentTarget.select()}
-        onChange={(e) => onType(e.target.value)}
-        onBlur={(e) => commit(e.target.value)}
+        onChange={(e) => onText(e.target.value)}
+        onBlur={finish}
         onKeyDown={(e) => {
           if (e.key === 'Enter') e.currentTarget.blur()
         }}
-        className="w-[42px] rounded-[8px] bg-transparent py-0.5 text-center text-[22px] leading-tight font-semibold tabular-nums text-ink outline-none transition-shadow focus:bg-white focus:shadow-[0_0_0_2px_rgb(31_124_246/0.4)]"
+        className="w-[56px] rounded-[8px] bg-transparent py-0.5 text-center text-[22px] leading-tight font-semibold tabular-nums text-ink outline-none transition-shadow focus:bg-white focus:shadow-[0_0_0_2px_rgb(31_124_246/0.4)]"
       />
-      <IconButton label={`${label} down`} size="sm" className="text-ink-2" onClick={() => onChange(wrap(value - 1))}>
+      <IconButton
+        label={`${label} down`}
+        size="sm"
+        className="text-ink-2"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => {
+          const next = wrap(base - 1)
+          onText(pad(next))
+          onCommit(next)
+        }}
+      >
         <ChevronDown size={18} strokeWidth={2.4} />
       </IconButton>
     </div>
@@ -392,6 +426,10 @@ function ReminderPicker({ value, due, onChange }: { value: number | null; due: s
   const [day, setDay] = useState(initial.day)
   const [hours, setHours] = useState(initial.hours)
   const [minutes, setMinutes] = useState(initial.minutes)
+  // The exact text in the boxes. `3` stays `3` while you type; it is
+  // cleaned only on finish, or here when you tap Set reminder.
+  const [hourText, setHourText] = useState(() => pad(initial.hours))
+  const [minuteText, setMinuteText] = useState(() => pad(initial.minutes))
   const [month, setMonth] = useState(() => fromKey(initial.day))
   const [allowed, setAllowed] = useState(() => canNotify())
   const canAsk = !isNativeApp() && typeof Notification !== 'undefined'
@@ -403,8 +441,16 @@ function ReminderPicker({ value, due, onChange }: { value: number | null; due: s
   }
 
   const commit = () => {
+    // Clean whatever is in the boxes right now, without a blur. Tapping
+    // Set reminder with `3` in a box sets 03, and with `75` wraps to 15.
+    const h = parseTimeText(hourText, 23, hours)
+    const m = parseTimeText(minuteText, 59, minutes)
+    setHours(h)
+    setMinutes(m)
+    setHourText(pad(h))
+    setMinuteText(pad(m))
     const date = fromKey(day)
-    date.setHours(hours, minutes, 0, 0)
+    date.setHours(h, m, 0, 0)
     apply(date.getTime())
   }
 
@@ -418,6 +464,12 @@ function ReminderPicker({ value, due, onChange }: { value: number | null; due: s
 
   return (
     <div className="text-ink">
+      <div className="mt-1 mb-2 flex items-center justify-center gap-2 rounded-[14px] bg-[#f7f8fa] py-1" role="group" aria-label="Reminder time">
+        <Clock size={16} className="mr-1 text-muted" aria-hidden />
+        <TimeStepper text={hourText} fallback={hours} max={23} label="Hour" onText={setHourText} onCommit={setHours} />
+        <span className="text-[20px] font-semibold text-muted">:</span>
+        <TimeStepper text={minuteText} fallback={minutes} max={59} label="Minute" onText={setMinuteText} onCommit={setMinutes} />
+      </div>
       <div className="flex flex-wrap gap-1.5 px-1 pb-2">
         {presets.map((p) => (
           <button
@@ -478,13 +530,6 @@ function ReminderPicker({ value, due, onChange }: { value: number | null; due: s
             )
           })}
         </div>
-      </div>
-
-      <div className="mt-2 flex items-center justify-center gap-2 rounded-[14px] bg-[#f7f8fa] py-1">
-        <Clock size={16} className="mr-1 text-muted" aria-hidden />
-        <TimeStepper value={hours} max={23} label="Hour" onChange={setHours} />
-        <span className="text-[20px] font-semibold text-muted">:</span>
-        <TimeStepper value={minutes} max={59} label="Minute" onChange={setMinutes} />
       </div>
 
       <div className="mt-2 flex items-center gap-2">

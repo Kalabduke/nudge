@@ -841,6 +841,24 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [focusAdd, focusSearch, showSidebar, sidebarOpen])
 
+  // Keyboard height from visualViewport so panels stay above the keyboard.
+  // On phones the layout viewport stays full height but visual viewport shrinks.
+  useEffect(() => {
+    const vv = window.visualViewport
+    if (!vv) return
+    const setKeyboard = () => {
+      const k = Math.max(0, window.innerHeight - vv.height - vv.offsetTop)
+      document.documentElement.style.setProperty('--keyboard-height', `${k}px`)
+    }
+    setKeyboard()
+    vv.addEventListener('resize', setKeyboard)
+    vv.addEventListener('scroll', setKeyboard)
+    return () => {
+      vv.removeEventListener('resize', setKeyboard)
+      vv.removeEventListener('scroll', setKeyboard)
+    }
+  }, [])
+
   const defaults = defaultsFor(view)
   const openTask = state.tasks.find((t) => t.id === openId) ?? null
 
