@@ -92,11 +92,32 @@ function createWindow() {
 }
 
 // --- Auto update (Windows installer + Linux AppImage). On start, every
-// 4 hours, and when the app comes back into view / the window regains focus
-// (which also catches the moment the machine comes back online and the app
-// is refocused). Offline the check simply fails and the app runs as it is.
-const UPDATE_URL = 'https://tasky-ovgbgk.freebuff.site/api/update'
+// 4 hours, and when the window regains focus (throttled, which also catches
+// coming back online). Offline checks simply fail quietly and the app runs as-is.
 const UPDATE_REPO = { owner: 'Kalabduke', repo: 'nudge' }
+const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000
+const FOCUS_COOLDOWN_MS = 15 * 60 * 1000
+
+function createUpdaterLogger() {
+  const logFile = path.join(app.getPath('userData'), 'updater.log')
+  const write = (level, msg) => {
+    const line = `${new Date().toISOString()} [${level}] ${String(msg)}\n`
+    if (level === 'error' || level === 'warn') console[level]('[updater]', msg)
+    try {
+      fs.mkdirSync(path.dirname(logFile), { recursive: true })
+      if (fs.existsSync(logFile) && fs.statSync(logFile).size > 256 * 1024) {
+        fs.writeFileSync(logFile, '')
+      }
+      fs.appendFileSync(logFile, line)
+    } catch {}
+  }
+  return {
+    info: (msg) => write('info', msg),
+    warn: (msg) => write('warn', msg),
+    error: (msg) => write('error', msg),
+  }
+}
+
 function setupAutoUpdate(win) {
   let autoUpdater
   try {
@@ -109,21 +130,27 @@ function setupAutoUpdate(win) {
     autoUpdater.autoInstallOnAppQuit = true
     autoUpdater.allowPrerelease = false
     autoUpdater.allowDowngrade = false
-    autoUpdater.logger = null
-    // Tell the updater where to look BEFORE the first check. The generic /
-    // Worker feed is set here once, at start. (Calling setFeedURL inside
-    // every check used to replace the provider while a check was already
-    // running and throw "Cannot read properties of undefined", which
-    // killed the check before it ever reached the network.)
+    autoUpdater.logger = createUpdaterLogger()
+    // Set the provider once at startup before any check runs (re-calling
+    // setFeedURL during an active check can leave clientPromise/provider undefined).
     autoUpdater.setFeedURL({ provider: 'github', ...UPDATE_REPO })
   } catch {
     return
   }
-  const check = () => {
+
+  let lastCheckAt = Date.now()
+  let promptedVersion = null
+  let promptOpen = false
+
+  const check = (force = false) => {
     // Packaged builds only (not `electron .` in development).
     if (!app.isPackaged) return
+    const now = Date.now()
+    if (!force && now - lastCheckAt < FOCUS_COOLDOWN_MS) return
+    lastCheckAt = now
     autoUpdater.checkForUpdates().catch(() => {})
   }
+
   autoUpdater.on('update-available', (info) => {
     try {
       const n = new Notification({
@@ -133,32 +160,46 @@ function setupAutoUpdate(win) {
       n.show()
     } catch {}
   })
+
   autoUpdater.on('update-downloaded', (info) => {
     try {
       if (info.version === app.getVersion()) return
+      if (promptOpen || promptedVersion === info.version) return
       const winLive = win && !win.isDestroyed() ? win : BrowserWindow.getAllWindows()[0]
-      const choice = winLive && !winLive.isDestroyed()
-        ? dialog.showMessageBoxSync(winLive, {
-            type: 'question',
-            buttons: ['Restart now', 'Later'],
-            defaultId: 0,
-            cancelId: 1,
-            title: 'Nudge update ready',
-            message: `Nudge ${info.version} is ready.`,
-            detail: 'Restart now to finish the update, or keep working and it installs next time you quit.',
-          })
-        : 1
-      if (choice === 0) autoUpdater.quitAndInstall()
-    } catch {}
+      if (!winLive || winLive.isDestroyed()) return
+      promptOpen = true
+      promptedVersion = info.version
+      dialog
+        .showMessageBox(winLive, {
+          type: 'question',
+          buttons: ['Restart now', 'Later'],
+          defaultId: 0,
+          cancelId: 1,
+          title: 'Nudge update ready',
+          message: `Nudge ${info.version} is ready.`,
+          detail: 'Restart now to finish the update, or keep working and it installs next time you quit.',
+        })
+        .then(({ response }) => {
+          promptOpen = false
+          if (response === 0) autoUpdater.quitAndInstall()
+        })
+        .catch(() => {
+          promptOpen = false
+        })
+    } catch {
+      promptOpen = false
+    }
   })
-  autoUpdater.on('error', () => {})
-  const onFocus = () => check()
-  win?.on('focus', onFocus)
-  app.on('browser-window-focus', onFocus)
+
+  autoUpdater.on('error', (err) => {
+    autoUpdater.logger?.warn?.(err?.message || String(err))
+  })
+
+  app.on('browser-window-focus', () => check(false))
   // First check shortly after start (when the window is up), then every 4h,
-  // and again on focus (covers returning online).
-  setTimeout(check, 8000)
-  setInterval(check, 4 * 60 * 60 * 1000)
+  // and again on focus (throttled to 15m, covers returning online).
+  setTimeout(() => check(true), 8000)
+  setInterval(() => check(true), CHECK_INTERVAL_MS)
 }
 
 app.whenReady().then(() => {

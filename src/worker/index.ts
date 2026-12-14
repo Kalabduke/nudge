@@ -59,6 +59,12 @@ function updateFeed(c: { req: { path: string }; redirect: (url: string, status?:
 
 app.get('/api/update/latest-linux.yml', (c) => updateFeed(c, 'linux'))
 app.get('/api/update/latest.yml', (c) => updateFeed(c, 'win'))
+app.get('/api/update/:file', (c) => {
+  const file = c.req.param('file')
+  const match = /^Nudge-(?:Setup-)?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:-x86_64\.AppImage|\.exe(?:\.blockmap)?)$/.exec(file)
+  if (!match) return badRequest(c, 'Not found.', 404)
+  return c.redirect(`${UPDATE_REPO_BASE}/v${match[1]}/${file}`, 302)
+})
 
 app.get('/api/config', (c) => {
   const telegramToken = c.env.TELEGRAM_BOT_TOKEN
