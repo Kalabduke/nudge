@@ -126,6 +126,7 @@ export function SettingsSheet({
             ))}
           </ul>
         </Section>
+        <p className="mt-6 text-center text-[12.5px] text-muted">Made by Kaleab Abduke</p>
       </div>
     </Drawer>
   )

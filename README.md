@@ -1,5 +1,7 @@
 # Nudge
 
+Made by Kaleab Abduke.
+
 A calm to-do app over a full-bleed landscape: a white sidebar with search,
 Smart Lists (Inbox, Today, Upcoming, Starred, Completed) and your own lists
 with icons and colours, and a main column with a frosted add bar, a date

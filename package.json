@@ -1,9 +1,9 @@
 {
   "name": "nudge",
   "private": true,
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Nudge — a calm to-do list with smart lists, due dates, tags and reminders.",
-  "author": "Nudge",
+  "author": "Kaleab Abduke",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
@@ -93,10 +93,10 @@
       "releaseType": "release"
     },
     "rpm": {
-      "maintainer": "Nudge"
+      "maintainer": "Kaleab Abduke"
     },
     "deb": {
-      "maintainer": "Nudge"
+      "maintainer": "Kaleab Abduke"
     },
     "appImage": {
       "artifactName": "Nudge-${version}-${arch}.AppImage"

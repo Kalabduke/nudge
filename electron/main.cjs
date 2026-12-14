@@ -1,6 +1,6 @@
-// Electron shell for the Linux AppImage. It serves the built web app from a
+// Electron shell for the desktop builds. It serves the built web app from a
 // private tasky:// origin, so localStorage is stable between launches and the
-// app has no address bar, tabs or browser menus.
+// app has no address bar, tabs or browser menus. Made by Kaleab Abduke.
 
 const { app, BrowserWindow, dialog, net, protocol, shell, Notification } = require('electron')
 const fs = require('node:fs')
