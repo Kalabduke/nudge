@@ -13,7 +13,7 @@ import {
   type SmartListId,
   type Tone,
 } from '../data'
-import { addDays, addInterval, bucketOf, daysFromToday, todayKey, type RepeatUnit } from '../lib/dates'
+import { addDays, addInterval, bucketOf, daysFromToday, toKey, todayKey, type RepeatUnit } from '../lib/dates'
 
 export type Subtask = { id: string; title: string; done: boolean }
 
@@ -386,16 +386,22 @@ function reducer(state: State, action: Action): State {
   }
 }
 
+/** Effective schedule calendar day (`due` first, falling back to `remindAt` date). */
+export function taskScheduleKey(task: Pick<Task, 'due' | 'remindAt'>): string | null {
+  return task.due ?? (task.remindAt !== null ? toKey(new Date(task.remindAt)) : null)
+}
+
 /** Does `task` belong in `view`, ignoring completion? */
 export function inView(task: Task, view: View): boolean {
   if (view.kind === 'list') return task.listId === view.id
+  const due = taskScheduleKey(task)
   switch (view.id) {
     case 'inbox':
       return task.listId === null
     case 'today':
-      return task.due !== null && daysFromToday(task.due) <= 0
+      return due !== null && daysFromToday(due) <= 0
     case 'upcoming':
-      return task.due !== null && daysFromToday(task.due) > 0
+      return due !== null && daysFromToday(due) > 0
     case 'starred':
       return task.starred
     case 'completed':
@@ -485,9 +491,9 @@ export function countOpen(tasks: Task[], view: View): number {
   return tasks.reduce((n, t) => (!t.done && inView(t, view) ? n + 1 : n), 0)
 }
 
-/** Sort inside a date group: by due date, then the manual order. */
+/** Sort inside a date group: by due/reminder date, then the manual order. */
 export function byDueThenOrder(a: Task, b: Task): number {
-  return (a.due ?? '').localeCompare(b.due ?? '') || a.order - b.order || a.createdAt - b.createdAt
+  return (taskScheduleKey(a) ?? '').localeCompare(taskScheduleKey(b) ?? '') || a.order - b.order || a.createdAt - b.createdAt
 }
 
 export { bucketOf }

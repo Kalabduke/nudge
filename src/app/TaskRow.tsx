@@ -15,7 +15,7 @@ import { todayKey } from '../lib/dates'
 import { reminderLabel } from '../lib/reminders'
 import { repeatLabel } from './RepeatPicker'
 import { useDrag } from './dnd'
-import type { Tag, Task, TaskList } from './store'
+import { taskScheduleKey, type Tag, type Task, type TaskList } from './store'
 
 type Props = {
   task: Task
@@ -57,6 +57,7 @@ export function TaskRow({ task, completing, selected, flash, arrive, list, tags,
 
   const taskTags = task.tags.map((id) => tags.find((t) => t.id === id)).filter((t): t is Tag => !!t)
   const subDone = task.subtasks.filter((s) => s.done).length
+  const displayDue = task.due ?? (!done && task.remindAt !== null ? taskScheduleKey(task) : null)
 
   return (
     <div
@@ -156,7 +157,7 @@ export function TaskRow({ task, completing, selected, flash, arrive, list, tags,
           </span>
         )}
         <PriorityFlag priority={task.priority} />
-        {task.due && <DueBadge due={task.due} done={done} />}
+        {displayDue && <DueBadge due={displayDue} done={done} />}
       </span>
 
       <span data-no-drag className="relative z-10 flex items-center gap-[12px]">

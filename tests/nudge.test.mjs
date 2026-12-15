@@ -454,3 +454,36 @@ test('postbuild injects all client chunks into dist/client/sw.js and checkMe kee
     globalThis.location = origLocation
   }
 })
+
+test('Upcoming includes tasks with future due dates or future reminders without due dates', async () => {
+  const { inView, taskScheduleKey } = await loadTsModule('src/app/store.ts')
+  const { addDays, bucketOf, todayKey } = await loadTsModule('src/lib/dates.ts')
+  const today = todayKey()
+  const tomorrow = addDays(today, 1)
+  const [y, m, d] = tomorrow.split('-').map(Number)
+  const tomorrowMorning = new Date(y, m - 1, d, 9, 0, 0, 0).getTime()
+
+  const baseTask = {
+    notes: '',
+    done: false,
+    starred: false,
+    listId: null,
+    priority: 0,
+    tags: [],
+    subtasks: [],
+    repeat: null,
+    order: 1,
+    nextId: null,
+    createdAt: 1,
+    completedAt: null,
+  }
+
+  const withDue = { ...baseTask, id: 'u1', title: 'Due tomorrow', due: tomorrow, remindAt: null }
+  const reminderOnly = { ...baseTask, id: 'u2', title: 'Remind tomorrow', due: null, remindAt: tomorrowMorning }
+  const dueToday = { ...baseTask, id: 't1', title: 'Due today', due: today, remindAt: null }
+
+  assert.equal(inView(withDue, { kind: 'smart', id: 'upcoming' }), true)
+  assert.equal(inView(reminderOnly, { kind: 'smart', id: 'upcoming' }), true)
+  assert.equal(inView(dueToday, { kind: 'smart', id: 'upcoming' }), false)
+  assert.equal(bucketOf(taskScheduleKey(reminderOnly)), 'tomorrow')
+})

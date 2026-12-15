@@ -7,7 +7,7 @@ import { SectionLabel } from '../components/SectionLabel'
 import { GROUP_LABELS, type Tone } from '../data'
 import { bucketOf, type DateBucket } from '../lib/dates'
 import { TaskRow } from './TaskRow'
-import { byDueThenOrder, type Tag, type Task, type TaskList } from './store'
+import { byDueThenOrder, taskScheduleKey, type Tag, type Task, type TaskList } from './store'
 
 const ORDER: DateBucket[] = ['overdue', 'today', 'tomorrow', 'week', 'later', 'none']
 
@@ -47,11 +47,11 @@ export const rowMotion = {
   },
 }
 
-/** Group open tasks by due-date bucket, sorted by due date then manual order. */
+/** Group open tasks by due-date (or reminder-date) bucket, sorted by date then manual order. */
 export function groupOpen(open: Task[]) {
   const by = new Map<DateBucket, Task[]>()
   for (const t of open) {
-    const b = bucketOf(t.due)
+    const b = bucketOf(taskScheduleKey(t))
     by.set(b, [...(by.get(b) ?? []), t])
   }
   return ORDER.filter((b) => by.has(b)).map((b) => ({ bucket: b, tasks: by.get(b)!.sort(byDueThenOrder) }))
@@ -94,7 +94,6 @@ export function TaskView({
     <motion.li
       key={t.id}
       layout="position"
-      layoutId={`task-${t.id}`}
       {...rowMotion}
       transition={{ type: 'spring', stiffness: 420, damping: 34, delay: delay() }}
       className="mb-[7px] list-none"

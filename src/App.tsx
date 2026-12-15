@@ -26,7 +26,7 @@ import { TagFilter } from './app/TagFilter'
 import { TaskView, groupOpen, type Empty } from './app/TaskView'
 import { DragProvider, type DropTarget } from './app/dnd'
 import { LIST_ICONS } from './app/listIcons'
-import { bucketOf, defaultsFor, dropPatch, inView, nextDue, uid, useTasky, type State, type Task, type TaskList, type View } from './app/store'
+import { bucketOf, defaultsFor, dropPatch, inView, nextDue, taskScheduleKey, uid, useTasky, type State, type Task, type TaskList, type View } from './app/store'
 import { IconButton } from './components/IconButton'
 import { IconChip } from './components/IconChip'
 import { ProgressRing } from './components/ProgressRing'
@@ -120,6 +120,7 @@ export function App() {
   const [query, setQuery] = useState('')
   const [dateFilter, setDateFilter] = useState<DateFilter | null>(null)
   const [tagFilter, setTagFilter] = useState<string[]>([])
+  const [dayKey, setDayKey] = useState(() => todayKey())
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
   const [openId, setOpenId] = useState<string | null>(null)
@@ -366,19 +367,37 @@ export function App() {
     [narrow, state.lists, view],
   )
 
+  // Refresh date-dependent smart views (`Today`, `Upcoming`, `Overdue`) cleanly across midnight.
+  useEffect(() => {
+    const syncDay = () => {
+      const next = todayKey()
+      setDayKey((prev) => (prev === next ? prev : next))
+    }
+    const timer = window.setInterval(syncDay, 60_000)
+    window.addEventListener('focus', syncDay)
+    window.addEventListener('pageshow', syncDay)
+    document.addEventListener('visibilitychange', syncDay)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', syncDay)
+      window.removeEventListener('pageshow', syncDay)
+      document.removeEventListener('visibilitychange', syncDay)
+    }
+  }, [])
+
   // ---- What the main column shows -------------------------------------------------
   const { base, open, done, viewTags } = useMemo(() => {
     const q = query.trim()
     const base = q ? searchTasks(state.tasks, q) : state.tasks.filter((t) => inView(t, view))
     const usedTags = new Set(base.flatMap((t) => t.tags))
-    const filtered = base.filter((t) => matchesFilter(t.due, dateFilter) && (tagFilter.length === 0 || t.tags.some((id) => tagFilter.includes(id))))
+    const filtered = base.filter((t) => matchesFilter(taskScheduleKey(t), dateFilter) && (tagFilter.length === 0 || t.tags.some((id) => tagFilter.includes(id))))
     return {
       base,
       open: filtered.filter((t) => !t.done),
       done: filtered.filter((t) => t.done),
       viewTags: state.tags.filter((t) => usedTags.has(t.id)),
     }
-  }, [state.tasks, state.tags, view, query, dateFilter, tagFilter])
+  }, [state.tasks, state.tags, view, query, dateFilter, tagFilter, dayKey])
 
   const current = useMemo(() => {
     if (searching) return { title: COPY.searchTitle, icon: Search, tone: 'slate' as Tone, filled: false }
@@ -1331,7 +1350,10 @@ export function App() {
                     <div className="app-enter mt-[13px]" style={{ animationDelay: '110ms' }}>
                       <SegmentedControl
                         label="Filter by date"
-                        options={DATE_FILTERS.map((f) => ({ id: f.id, label: f.label }))}
+                        options={(!searching && view.kind === 'smart' && view.id === 'upcoming'
+                          ? DATE_FILTERS.filter((f) => f.id === 'tomorrow' || f.id === 'week' || f.id === 'later')
+                          : DATE_FILTERS
+                        ).map((f) => ({ id: f.id, label: f.label }))}
                         value={dateFilter}
                         onChange={setDateFilter}
                       />
