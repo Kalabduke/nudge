@@ -38,7 +38,7 @@ import { isOverlayOpen } from './components/useOverlay'
 import { BACKGROUND_PHOTO, COPY, DATE_FILTERS, LIST_EMPTY, SCENES, SMART_LISTS, type SceneId, type Tone } from './data'
 import { checkMe, fetchConfig, fetchRemote, isNetworkError, loadCachedUser, pushRemote, signOut as signOutAccount, type AccountUser, type ServerConfig } from './lib/account'
 import { clearBackground, loadBackground, saveBackground } from './lib/background'
-import { shortLabel, todayKey, type DateBucket } from './lib/dates'
+import { matchesDateFilter, shortLabel, todayKey } from './lib/dates'
 
 const CommandPalette = lazy(() => import('./app/CommandPalette').then((m) => ({ default: m.CommandPalette })))
 const SettingsSheet = lazy(() => import('./app/SettingsSheet').then((m) => ({ default: m.SettingsSheet })))
@@ -105,12 +105,6 @@ function useIsNarrow() {
 function viewRank(view: View, lists: TaskList[]): number {
   if (view.kind === 'list') return 10 + lists.findIndex((l) => l.id === view.id)
   return ['inbox', 'today', 'upcoming', 'starred', 'completed'].indexOf(view.id)
-}
-
-function matchesFilter(due: string | null, filter: DateFilter | null): boolean {
-  if (!filter) return true
-  const b: DateBucket = bucketOf(due)
-  return filter === 'today' ? b === 'today' || b === 'overdue' : b === filter
 }
 
 export function App() {
@@ -390,7 +384,7 @@ export function App() {
     const q = query.trim()
     const base = q ? searchTasks(state.tasks, q) : state.tasks.filter((t) => inView(t, view))
     const usedTags = new Set(base.flatMap((t) => t.tags))
-    const filtered = base.filter((t) => matchesFilter(taskScheduleKey(t), dateFilter) && (tagFilter.length === 0 || t.tags.some((id) => tagFilter.includes(id))))
+    const filtered = base.filter((t) => matchesDateFilter(taskScheduleKey(t), dateFilter) && (tagFilter.length === 0 || t.tags.some((id) => tagFilter.includes(id))))
     return {
       base,
       open: filtered.filter((t) => !t.done),

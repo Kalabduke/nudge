@@ -401,7 +401,7 @@ export function inView(task: Task, view: View): boolean {
     case 'today':
       return due !== null && daysFromToday(due) <= 0
     case 'upcoming':
-      return due !== null && daysFromToday(due) > 0
+      return due !== null && daysFromToday(due) >= 0
     case 'starred':
       return task.starred
     case 'completed':

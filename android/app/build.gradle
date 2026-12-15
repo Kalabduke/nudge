@@ -19,8 +19,8 @@ android {
     defaultConfig {
         applicationId "app.tasky.todo"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode 8
-        versionName "0.3.5"
+        versionCode 9
+        versionName "0.3.6"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

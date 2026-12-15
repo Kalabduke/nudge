@@ -455,11 +455,15 @@ test('postbuild injects all client chunks into dist/client/sw.js and checkMe kee
   }
 })
 
-test('Upcoming includes tasks with future due dates or future reminders without due dates', async () => {
+test('Upcoming and date filters handle Tomorrow, Next 7 Days from today, and Later (today or later)', async () => {
   const { inView, taskScheduleKey } = await loadTsModule('src/app/store.ts')
-  const { addDays, bucketOf, todayKey } = await loadTsModule('src/lib/dates.ts')
+  const { addDays, bucketOf, matchesDateFilter, todayKey } = await loadTsModule('src/lib/dates.ts')
   const today = todayKey()
+  const yesterday = addDays(today, -1)
   const tomorrow = addDays(today, 1)
+  const day6 = addDays(today, 6)
+  const day7 = addDays(today, 7)
+  const day20 = addDays(today, 20)
   const [y, m, d] = tomorrow.split('-').map(Number)
   const tomorrowMorning = new Date(y, m - 1, d, 9, 0, 0, 0).getTime()
 
@@ -481,9 +485,24 @@ test('Upcoming includes tasks with future due dates or future reminders without 
   const withDue = { ...baseTask, id: 'u1', title: 'Due tomorrow', due: tomorrow, remindAt: null }
   const reminderOnly = { ...baseTask, id: 'u2', title: 'Remind tomorrow', due: null, remindAt: tomorrowMorning }
   const dueToday = { ...baseTask, id: 't1', title: 'Due today', due: today, remindAt: null }
+  const overdue = { ...baseTask, id: 't0', title: 'Overdue', due: yesterday, remindAt: null }
 
   assert.equal(inView(withDue, { kind: 'smart', id: 'upcoming' }), true)
   assert.equal(inView(reminderOnly, { kind: 'smart', id: 'upcoming' }), true)
-  assert.equal(inView(dueToday, { kind: 'smart', id: 'upcoming' }), false)
+  assert.equal(inView(dueToday, { kind: 'smart', id: 'upcoming' }), true)
+  assert.equal(inView(overdue, { kind: 'smart', id: 'upcoming' }), false)
   assert.equal(bucketOf(taskScheduleKey(reminderOnly)), 'tomorrow')
+
+  assert.equal(matchesDateFilter(tomorrow, 'tomorrow'), true)
+  assert.equal(matchesDateFilter(today, 'tomorrow'), false)
+
+  assert.equal(matchesDateFilter(today, 'week'), true)
+  assert.equal(matchesDateFilter(tomorrow, 'week'), true)
+  assert.equal(matchesDateFilter(day6, 'week'), true)
+  assert.equal(matchesDateFilter(day7, 'week'), false)
+
+  assert.equal(matchesDateFilter(today, 'later'), true)
+  assert.equal(matchesDateFilter(tomorrow, 'later'), true)
+  assert.equal(matchesDateFilter(day20, 'later'), true)
+  assert.equal(matchesDateFilter(yesterday, 'later'), false)
 })
