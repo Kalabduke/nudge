@@ -48,7 +48,7 @@ app.use('*', async (c, next) => {
   headers.set('referrer-policy', 'strict-origin-when-cross-origin')
   headers.set('x-frame-options', 'SAMEORIGIN')
   headers.set('permissions-policy', 'camera=(), microphone=(), geolocation=()')
-  headers.set('cross-origin-opener-policy', 'same-origin')
+  headers.set('cross-origin-opener-policy', 'same-origin-allow-popups')
   if (c.req.url.startsWith('https://')) headers.set('strict-transport-security', 'max-age=31536000; includeSubDomains')
   if ((headers.get('content-type') || '').includes('text/html')) {
     headers.set(
