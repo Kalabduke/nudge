@@ -79,6 +79,8 @@ export type Task = {
   assignees: string[]
   /** Names of people who voted for the task. */
   votes: string[]
+  /** Edits suggested by editors, waiting for the owner's approval. */
+  suggestions: { id: string; author: string; title: string; notes: string; createdAt: number }[]
   /** Recent changes to the task, newest last. */
   activity: TaskActivity[]
   createdAt: number
@@ -217,6 +219,7 @@ export function newTask(title: string, defaults: Partial<Task> = {}): Task {
     teamId: null,
     assignees: [],
     votes: [],
+    suggestions: [],
     activity: [],
     createdAt: now,
     completedAt: null,
@@ -283,6 +286,11 @@ function normalizeTask(raw: unknown, i: number): Task | null {
     archived: t.archived === true,
     teamId: typeof t.teamId === 'string' && t.teamId ? t.teamId : null,
     assignees: Array.isArray(t.assignees) ? [...new Set(t.assignees.filter((x): x is string => typeof x === 'string').map((x) => x.trim().slice(0, 40)).filter(Boolean))].slice(0, 10) : [],
+    suggestions: Array.isArray(t.suggestions)
+      ? t.suggestions
+          .filter((x): x is { id: string; author: string; title: string; notes: string; createdAt: number } => !!x && typeof x.id === 'string')
+          .slice(0, 20)
+      : [],
     votes: Array.isArray(t.votes) ? [...new Set(t.votes.filter((x): x is string => typeof x === 'string').map((x) => x.trim().slice(0, 40)).filter(Boolean))].slice(0, 100) : [],
     custom: t.custom && typeof t.custom === 'object' && !Array.isArray(t.custom) ? (t.custom as Record<string, CustomValue>) : {},
     activity: Array.isArray(t.activity)
@@ -935,6 +943,7 @@ export function duplicateTask(task: Task): Partial<Task> {
     teamId: task.teamId,
     assignees: [...task.assignees],
     votes: [],
+    suggestions: [],
     archived: false,
   }
 }

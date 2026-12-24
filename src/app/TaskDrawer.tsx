@@ -47,6 +47,10 @@ type Props = {
   spaceId?: string | null
   /** Move the task to a team space, or back to private when null. */
   onTeamChange?: (taskId: string, teamId: string | null) => void
+  /** Can edit the task's title, notes and fields. */
+  canEditTask?: boolean
+  /** Can accept or decline suggested changes. */
+  canApprove?: boolean
 }
 
 const created = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
@@ -67,7 +71,7 @@ export function TaskDrawer({ task, ...rest }: Props) {
 
 type Picking = 'date' | 'list' | 'blocked' | 'repeat' | 'tags' | 'remind' | null
 
-function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, onToggle, onRemove, onCreateTag, onSaveTemplate, onDuplicate, spaceId = null, onTeamChange }: Props & { task: Task }) {
+function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, onToggle, onRemove, onCreateTag, onSaveTemplate, onDuplicate, spaceId = null, onTeamChange, canEditTask = true, canApprove = true }: Props & { task: Task }) {
   const [title, setTitle] = useState(task.title)
   const [savedTpl, setSavedTpl] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -76,6 +80,9 @@ function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, 
   const [linkDraft, setLinkDraft] = useState('')
   const [attachError, setAttachError] = useState<string | null>(null)
   const [assigneeDraft, setAssigneeDraft] = useState('')
+  const [suggestOpen, setSuggestOpen] = useState(false)
+  const [suggestTitle, setSuggestTitle] = useState(task.title)
+  const [suggestNotes, setSuggestNotes] = useState(task.notes)
   const [spaces, setSpaces] = useState<SpaceInfo[]>([])
   const [people, setPeople] = useState<string[]>([])
   useEffect(() => {
@@ -320,6 +327,7 @@ function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, 
             value={title}
             rows={1}
             onChange={(e) => setTitle(e.target.value.replace(/\n/g, ''))}
+            disabled={!canEditTask}
             onBlur={commitTitle}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
@@ -878,9 +886,45 @@ function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, 
           </section>
         )}
 
+        {(task.suggestions?.length ?? 0) > 0 && (
+          <section className="mt-5 rounded-[14px] border border-line bg-field p-3">
+            <h3 className="text-[13px] font-semibold text-ink">Suggested changes</h3>
+            <ul className="mt-2 space-y-2">
+              {(task.suggestions ?? []).map((sug) => (
+                <li key={sug.id} className="rounded-[10px] border border-line-strong bg-surface p-2.5">
+                  <p className="text-[12px] font-medium text-muted">From {sug.author}</p>
+                  {sug.title && sug.title !== task.title && <p className="mt-1 text-[13px] text-ink">Title: {sug.title}</p>}
+                  {sug.notes && sug.notes !== task.notes && <p className="mt-1 whitespace-pre-wrap text-[13px] text-ink">{sug.notes}</p>}
+                  {canApprove && (
+                    <div className="mt-2 flex gap-2">
+                      <Button size="sm" onClick={() => update({ title: sug.title || task.title, notes: sug.notes || task.notes, suggestions: (task.suggestions ?? []).filter((x) => x.id !== sug.id) })}>Accept</Button>
+                      <Button size="sm" variant="ghost" onClick={() => update({ suggestions: (task.suggestions ?? []).filter((x) => x.id !== sug.id) })}>Decline</Button>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {!canEditTask && (
+          <div className="mt-4">
+            <Button size="sm" variant="secondary" onClick={() => setSuggestOpen((v) => !v)}>
+              {suggestOpen ? 'Cancel suggestion' : 'Suggest a change'}
+            </Button>
+            {suggestOpen && (
+              <div className="mt-2 space-y-2">
+                <input value={suggestTitle} onChange={(e) => setSuggestTitle(e.target.value)} placeholder="Suggested title" className="h-9 w-full rounded-[10px] border border-line bg-field px-3 text-[13.5px] text-ink" />
+                <TextArea value={suggestNotes} onChange={(e) => setSuggestNotes(e.target.value)} placeholder="Suggested notes" rows={4} />
+                <Button size="sm" onClick={() => { update({ suggestions: [...(task.suggestions ?? []), { id: uid(), author: meName(), title: suggestTitle.trim(), notes: suggestNotes.trim(), createdAt: Date.now() }] }); setSuggestOpen(false) }}>Send suggestion</Button>
+              </div>
+            )}
+          </div>
+        )}
+
         <label className="mt-5 block">
           <span className="sr-only">Notes</span>
-          <TextArea value={task.notes} onChange={(e) => update({ notes: e.target.value })} placeholder={COPY.notesPlaceholder} rows={7} />
+          <TextArea value={task.notes} onChange={(e) => update({ notes: e.target.value })} placeholder={COPY.notesPlaceholder} rows={7} disabled={!canEditTask} />
         </label>
       </div>
 

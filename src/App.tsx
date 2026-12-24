@@ -1601,6 +1601,9 @@ export function App() {
                   <div className="frost mt-3 flex flex-wrap items-center gap-2 rounded-full px-3 py-1.5 text-[12.5px] font-semibold text-ink-2">
                     <span className="truncate">Team space: {activeSpace.name}</span>
                     <span className="rounded-full bg-inbox/12 px-2 py-0.5 text-[11px] text-inbox-ink capitalize">{activeSpace.role}</span>
+                    <button type="button" onClick={() => void switchSpace(null)} className="rounded-full border border-line-strong bg-field px-2.5 py-1 text-[11.5px] font-medium text-ink-2 hover:bg-field-hover">
+                      Back to your tasks
+                    </button>
                     {activeSpace.role === 'viewer' && <span className="text-[11.5px] font-medium text-muted">View only: changes here are not saved.</span>}
                     {activeSpace.role === 'uploader' && <span className="text-[11.5px] font-medium text-muted">Upload only: you can add files, but not edit tasks.</span>}
                   </div>
