@@ -5,7 +5,7 @@
 //
 // 1. Builds the web app + AppImage + Windows NSIS installer (electron-builder).
 // 2. Uploads installers AND latest.yml / latest-linux.yml to the versioned
-//    GitHub Release (Kalabduke/nudge, tag v<version>, marked Latest) so
+//    GitHub Release (Kalabduke/nudge-tasks, tag v<version>, marked Latest) so
 //    electron-updater's GitHubProvider always finds latest*.yml.
 // 3. Re-uploads latest.yml / latest-linux.yml to the "latest" tag release
 //    (kept non-Latest) so /api/update/* redirects also stay current.
@@ -13,7 +13,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 
-const REPO = 'Kalabduke/nudge'
+const REPO = 'Kalabduke/nudge-tasks'
 const dry = process.argv.includes('--dry-run')
 const notesIdx = process.argv.indexOf('--notes')
 const notes = notesIdx >= 0 ? process.argv[notesIdx + 1] : 'Nudge update.'

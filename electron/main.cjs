@@ -173,7 +173,7 @@ function createWindow() {
 // --- Auto update (Windows installer + Linux AppImage). On start, every
 // 4 hours, and when the window regains focus (throttled, which also catches
 // coming back online). Offline checks simply fail quietly and the app runs as-is.
-const UPDATE_REPO = { owner: 'Kalabduke', repo: 'nudge' }
+const UPDATE_REPO = { owner: 'Kalabduke', repo: 'nudge-tasks' }
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000
 const FOCUS_COOLDOWN_MS = 15 * 60 * 1000
 

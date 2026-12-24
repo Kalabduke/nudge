@@ -76,7 +76,7 @@ export type DownloadLink = { id: 'windows' | 'linux' | 'android'; label: string;
 /** Installer download links on the latest GitHub release for this app version. */
 export function downloadLinks(version: string): DownloadLink[] {
   const v = version.trim().replace(/^v/, '')
-  const base = `https://github.com/Kalabduke/nudge/releases/download/v${v}`
+  const base = `https://github.com/Kalabduke/nudge-tasks/releases/download/v${v}`
   return [
     { id: 'windows', label: 'Download for Windows (.exe)', file: `Nudge-Setup-${v}.exe`, url: `${base}/Nudge-Setup-${v}.exe` },
     { id: 'linux', label: 'Download for Linux (AppImage)', file: `Nudge-${v}-x86_64.AppImage`, url: `${base}/Nudge-${v}-x86_64.AppImage` },

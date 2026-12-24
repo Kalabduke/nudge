@@ -1,8 +1,17 @@
-# Nudge
+# Nudge Tasks
 
-A calm to-do list and task manager by Kaleab Abduke. Free. Works in the browser, as an installable web app, and as Windows, Linux and Android apps.
+**Nudge Tasks is a free, calm to-do list and task manager.** It works in the browser, as an installable web app, and as Windows, Linux and Android apps. Smart lists, due dates, reminders that fire when the app is closed, tags, checklists, team spaces and AI help. No ads. No card.
 
 Live app: https://tasky-ovgbgk.freebuff.site
+GitHub: https://github.com/Kalabduke/nudge-tasks
+
+## Why Nudge Tasks
+
+- **Free and calm.** Every feature is free. No ads, no streak guilt, no red badges.
+- **Everywhere.** One set of tasks on the web, Windows, Linux and Android, with offline copies.
+- **Reminders that arrive.** Android alarms, a desktop tray process, and web push. Times show AM/PM.
+- **Made for real work.** Team spaces with roles, file sharing, checklists, board and timeline views, automations.
+- **Open.** MIT license. JSON import and export. Your data is yours.
 
 ## What it does
 
@@ -25,7 +34,7 @@ Live app: https://tasky-ovgbgk.freebuff.site
 - Linux: `Nudge-<version>-x86_64.AppImage`
 - Android: `Nudge-<version>-android.apk`
 
-Get them from the releases page: https://github.com/Kalabduke/nudge/releases/latest
+Get them from the releases page: https://github.com/Kalabduke/nudge-tasks/releases/latest
 The desktop apps update themselves from the latest GitHub release and from `/api/update/latest*.yml`.
 
 ## Reminders, in plain words

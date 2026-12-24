@@ -106,10 +106,10 @@ app.all('/api/health', (c) => c.json({ error: 'Method not allowed' }, 405, { All
 // matching GitHub Release. electron-updater follows the redirect either
 // way, so the 138 MB installer never passes through this Worker.
 // Publishing is automatic: `npm run release` builds, uploads the files to
-// GitHub (Kalabduke/nudge), and points this feed at that release. See
+// GitHub (Kalabduke/nudge-tasks), and points this feed at that release. See
 // scripts/publish-update.mjs. Until the first release exists, these
 // endpoints answer 404, which the updater reads as "no update yet".
-const UPDATE_REPO_BASE = 'https://github.com/Kalabduke/nudge/releases/download'
+const UPDATE_REPO_BASE = 'https://github.com/Kalabduke/nudge-tasks/releases/download'
 
 function updateFeed(c: { req: { path: string }; redirect: (url: string, status?: 301 | 302 | 303 | 307 | 308) => Response }, kind: 'linux' | 'win') {
   const file = kind === 'linux' ? 'latest-linux.yml' : 'latest.yml'

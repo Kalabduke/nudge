@@ -1201,9 +1201,9 @@ test('download links point to versioned installers and app detection works', asy
   const { downloadLinks, isInstalledApp } = await loadTsModule('src/lib/share.ts')
   const links = downloadLinks('v0.3.6')
   assert.deepEqual(links.map((l) => l.id), ['windows', 'linux', 'android'])
-  assert.equal(links[0].url, 'https://github.com/Kalabduke/nudge/releases/download/v0.3.6/Nudge-Setup-0.3.6.exe')
-  assert.equal(links[1].url, 'https://github.com/Kalabduke/nudge/releases/download/v0.3.6/Nudge-0.3.6-x86_64.AppImage')
-  assert.equal(links[2].url, 'https://github.com/Kalabduke/nudge/releases/download/v0.3.6/Nudge-0.3.6-android.apk')
+  assert.equal(links[0].url, 'https://github.com/Kalabduke/nudge-tasks/releases/download/v0.3.6/Nudge-Setup-0.3.6.exe')
+  assert.equal(links[1].url, 'https://github.com/Kalabduke/nudge-tasks/releases/download/v0.3.6/Nudge-0.3.6-x86_64.AppImage')
+  assert.equal(links[2].url, 'https://github.com/Kalabduke/nudge-tasks/releases/download/v0.3.6/Nudge-0.3.6-android.apk')
 
   const origWindow = globalThis.window
   try {

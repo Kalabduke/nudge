@@ -1,11 +1,11 @@
-# Nudge
+# Nudge Tasks
 
-Nudge is a free to-do list and task manager app made by Kaleab Abduke. It runs on the web, as an installable web app, on Windows, on Linux and on Android.
+Nudge Tasks is a free to-do list and task manager app made by Kaleab Abduke. It runs on the web, as an installable web app, on Windows, on Linux and on Android.
 
 ## Facts
 
 - Website: https://tasky-ovgbgk.freebuff.site
-- Source code: https://github.com/Kalabduke/nudge
+- Source code: https://github.com/Kalabduke/nudge-tasks
 - Price: free, no card needed
 - Platforms: web, Windows (exe), Linux (AppImage), Android (APK)
 - Account: optional. Tasks work offline on the device. Sign in with Telegram, Google or single sign-on to sync.
