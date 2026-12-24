@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://tasky-ovgbgk.freebuff.site/sitemap.xml

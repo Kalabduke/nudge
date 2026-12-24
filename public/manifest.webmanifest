@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Nudge — calm to-do list",
   "short_name": "Nudge",
-  "description": "A calm to-do list with smart lists, due dates, stars, tags and your own lists. Works offline and saves everything on your device.",
+  "description": "Nudge is a free to-do list and task manager. Smart lists, due dates, reminders, tags, checklists, team spaces and AI help. Works offline on web, desktop and Android.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

@@ -1449,3 +1449,48 @@ test('MCP server: token, tools and personal tasks; Google Drive import', async (
     globalThis.fetch = origFetch
   }
 })
+
+test('AI helper: sign-in, rate limit and security headers; keys stay hidden', async () => {
+  const workerMod = await import(pathToFileURL(path.join(ROOT, 'dist/tasks/index.js')).href)
+  const worker = workerMod.default
+  const { sqlite, db } = makeD1Mock()
+  const env = {
+    DB: db,
+    ASSETS: { fetch: () => new Response('<html>app</html>', { status: 200, headers: { 'content-type': 'text/html' } }) },
+    AI_API_KEY: 'secret-test-key',
+    AI_BASE_URL: 'https://ai.example/v1',
+    AI_MODEL: 'test-model',
+  }
+  const req = (p, init) => worker.fetch(new Request(`https://tasky-ovgbgk.freebuff.site${p}`, init), env, { waitUntil() {} })
+  await req('/api/me')
+  const now = Date.now()
+  const session = '2'.repeat(64)
+  const hash = (t) => crypto.createHash('sha256').update(t).digest('hex')
+  sqlite.prepare('INSERT INTO users (id, provider, provider_id, name, username, photo, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run('u2', 'google', 'g2', 'AI Tester', null, null, now)
+  sqlite.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)').run(hash(session), 'u2', now)
+  const S = { authorization: `Bearer ${session}`, 'content-type': 'application/json' }
+  const body = JSON.stringify({ mode: 'summary', title: 'Plan the week', notes: 'Book a room.' })
+  assert.equal((await req('/api/ai', { method: 'POST', headers: { 'content-type': 'application/json' }, body })).status, 401)
+  const origFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response(JSON.stringify({ choices: [{ message: { content: 'Book the room.' } }] }), { status: 200, headers: { 'content-type': 'application/json' } })
+  try {
+    const first = await req('/api/ai', { method: 'POST', headers: S, body })
+    assert.equal(first.status, 200)
+    assert.equal((await first.json()).text, 'Book the room.')
+    assert.ok(!JSON.stringify([...first.headers]).includes('secret-test-key'))
+    let last
+    for (let i = 0; i < 29; i++) last = await req('/api/ai', { method: 'POST', headers: S, body })
+    assert.equal(last.status, 200)
+    const blocked = await req('/api/ai', { method: 'POST', headers: S, body })
+    assert.equal(blocked.status, 429)
+    assert.ok(Number(blocked.headers.get('retry-after')) > 0)
+  } finally {
+    globalThis.fetch = origFetch
+  }
+  const page = await req('/')
+  assert.match(page.headers.get('content-security-policy') || '', /default-src 'self'/)
+  assert.equal(page.headers.get('x-content-type-options'), 'nosniff')
+  const cfg = await (await req('/api/config')).text()
+  assert.ok(!cfg.includes('secret-test-key'))
+  assert.match(cfg, /"ai":true/)
+})

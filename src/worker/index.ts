@@ -4,6 +4,7 @@ import { cleanReminders, deviceStatus, lastTick, publicKey, runTick, saveDevice,
 import { readShare, saveShare } from './shares'
 import { deleteFile, deleteSpaceFiles, deleteUserFiles, ensureFilesSchema, getFileMeta, MAX_FILE_BYTES, readFileBytes, saveFile } from './files'
 import { createMcpToken, ensureMcpSchema, handleMcp, importDriveFile } from './mcp'
+import { aiRateLimit } from './ratelimit'
 import { exchangeOidcCode, oidcConfig, oidcDiscovery, pkceChallenge, verifyOidcToken } from './oidc'
 import {
   createInvite,
@@ -37,6 +38,26 @@ import {
 } from './auth'
 
 const app = new Hono<{ Bindings: Env }>()
+
+// Security headers for every answer. The HTML pages (login relay and the app
+// shell) get a content security policy too. Keys never leave the Worker.
+app.use('*', async (c, next) => {
+  await next()
+  const headers = new Headers(c.res.headers)
+  headers.set('x-content-type-options', 'nosniff')
+  headers.set('referrer-policy', 'strict-origin-when-cross-origin')
+  headers.set('x-frame-options', 'SAMEORIGIN')
+  headers.set('permissions-policy', 'camera=(), microphone=(), geolocation=()')
+  headers.set('cross-origin-opener-policy', 'same-origin')
+  if (c.req.url.startsWith('https://')) headers.set('strict-transport-security', 'max-age=31536000; includeSubDomains')
+  if ((headers.get('content-type') || '').includes('text/html')) {
+    headers.set(
+      'content-security-policy',
+      "default-src 'self'; script-src 'self' 'unsafe-inline' https://accounts.google.com https://telegram.org; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https:; frame-src https://accounts.google.com https://oauth.telegram.org https://telegram.org; object-src 'none'; base-uri 'self'; form-action 'self'",
+    )
+  }
+  c.res = new Response(c.res.body, { status: c.res.status, statusText: c.res.statusText, headers })
+})
 
 const PRIVATE = { 'cache-control': 'no-store' }
 const MAX_DATA_BYTES = 1_500_000
@@ -562,6 +583,10 @@ app.post('/api/ai', async (c) => {
     await ensureSchema(c.env.DB)
     const found = await userForToken(c.env.DB, bearer(c))
     if (!found) return badRequest(c, 'Sign in first.', 401)
+    const limited = await aiRateLimit(c.env.DB, found.id)
+    if (!limited.ok) {
+      return c.json({ error: 'Too many AI requests. Try again later.' }, 429, { ...PRIVATE, 'retry-after': String(limited.retryAfter) })
+    }
     const key = c.env.AI_API_KEY
     if (!key) return badRequest(c, 'AI is not set up. Add AI_API_KEY in Secrets, then redeploy.', 503)
 
