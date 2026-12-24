@@ -1,4 +1,5 @@
 import {
+  Bookmark,
   CalendarRange,
   CircleCheckBig,
   Download,
@@ -11,13 +12,19 @@ import {
   Plus,
   Search,
   Settings,
+  Share2,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react'
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { AddTaskBar } from './app/AddTaskBar'
+import { BoardView } from './app/BoardView'
+import { CalendarView } from './app/CalendarView'
+import { LockScreen } from './app/LockScreen'
+import { JoinLanding } from './app/JoinLanding'
 import type { BackgroundProps } from './app/BackgroundPicker'
 import type { Command } from './app/CommandPalette'
 import { CompletedView } from './app/CompletedView'
@@ -26,7 +33,7 @@ import { TagFilter } from './app/TagFilter'
 import { TaskView, groupOpen, type Empty } from './app/TaskView'
 import { DragProvider, type DropTarget } from './app/dnd'
 import { LIST_ICONS } from './app/listIcons'
-import { bucketOf, defaultsFor, dropPatch, inView, nextDue, taskScheduleKey, uid, useTasky, type State, type Task, type TaskList, type View } from './app/store'
+import { bucketOf, defaultsFor, dropPatch, duplicateTask, inView, isBlocked, nextDue, taskFromTemplate, taskScheduleKey, templateFromTask, uid, useTasky, type State, type Task, type TaskList, type View } from './app/store'
 import { IconButton } from './components/IconButton'
 import { IconChip } from './components/IconChip'
 import { ProgressRing } from './components/ProgressRing'
@@ -36,7 +43,7 @@ import { Toast, type ToastData } from './components/Toast'
 import { UpdateBar } from './components/UpdateBar'
 import { isOverlayOpen } from './components/useOverlay'
 import { BACKGROUND_PHOTO, COPY, DATE_FILTERS, LIST_EMPTY, SCENES, SMART_LISTS, type SceneId, type Tone } from './data'
-import { checkMe, fetchConfig, fetchRemote, isNetworkError, loadCachedUser, pushRemote, signOut as signOutAccount, type AccountUser, type ServerConfig } from './lib/account'
+import { checkMe, fetchConfig, fetchRemote, getToken, isNetworkError, joinSpace, loadCachedUser, pushRemote, signOut as signOutAccount, type AccountUser, type ServerConfig, type SpaceInfo } from './lib/account'
 import { clearBackground, loadBackground, saveBackground } from './lib/background'
 import { matchesDateFilter, shortLabel, todayKey } from './lib/dates'
 
@@ -50,7 +57,7 @@ import { publishPushReminders, startReminderTicker } from './lib/push'
 import { parseQuickAdd } from './lib/quickAdd'
 import { listenReminderNotifications, nextReminderAt, reminderBody, showWebNotification, syncReminders } from './lib/reminders'
 import { readReminderActions } from './lib/reminderActions'
-import { readShared, sendLink, shareList, sharedCodeFromPath } from './lib/share'
+import { inviteCodeFromPath, readShared, sendLink, shareList, sharedCodeFromPath } from './lib/share'
 import { searchTasks } from './lib/search'
 import { loadSyncSnapshot, mergeStates, saveSyncSnapshot, syncKey, type SyncSnapshot } from './lib/sync'
 import { useNewVersion } from './lib/version'
@@ -64,6 +71,29 @@ const TOAST_MS = 4500
 const SYNC_POLL_MS = 8000
 
 const FIRED_KEY = 'tasky:fired'
+const SPACE_KEY = 'tasky:space'
+const PENDING_JOIN_KEY = 'tasky:join'
+
+function loadPendingJoin(): string | null {
+  try {
+    const code = localStorage.getItem(PENDING_JOIN_KEY)
+    return code && /^[0-9a-f]{12}$/i.test(code) ? code : null
+  } catch {
+    return null
+  }
+}
+
+function loadActiveSpace(): SpaceInfo | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SPACE_KEY) ?? 'null') as Partial<SpaceInfo> | null
+    if (raw && typeof raw.id === 'string' && typeof raw.name === 'string' && (raw.role === 'owner' || raw.role === 'editor' || raw.role === 'uploader' || raw.role === 'viewer')) {
+      return { id: raw.id, name: raw.name, role: raw.role }
+    }
+  } catch {
+    /* ignore */
+  }
+  return null
+}
 
 /** Reminder keys already shown on this device, so none shows twice. */
 function loadFired(): Set<string> {
@@ -104,11 +134,20 @@ function useIsNarrow() {
 /** Left to right order of the sidebar entries, so a view change can slide the right way. */
 function viewRank(view: View, lists: TaskList[]): number {
   if (view.kind === 'list') return 10 + lists.findIndex((l) => l.id === view.id)
-  return ['inbox', 'today', 'upcoming', 'starred', 'completed'].indexOf(view.id)
+  return ['inbox', 'today', 'upcoming', 'starred', 'completed', 'archived'].indexOf(view.id)
 }
 
 export function App() {
   const { state, actions } = useTasky()
+  const [locked, setLocked] = useState(() => Boolean(state.security?.pinHash))
+  const [joinCode, setJoinCode] = useState<string | null>(() => inviteCodeFromPath())
+  const [activeSpace, setActiveSpace] = useState<SpaceInfo | null>(() => loadActiveSpace())
+  const spaceIdRef = useRef<string | null>(activeSpace?.id ?? null)
+  spaceIdRef.current = activeSpace?.id ?? null
+  const spaceRoleRef = useRef<SpaceInfo['role'] | null>(activeSpace?.role ?? null)
+  spaceRoleRef.current = activeSpace?.role ?? null
+  const uploadOnly = activeSpace?.role === 'uploader'
+  const viewOnly = activeSpace?.role === 'viewer' || uploadOnly
   const narrow = useIsNarrow()
   const [view, setView] = useState<View>({ kind: 'smart', id: 'inbox' })
   const [query, setQuery] = useState('')
@@ -153,6 +192,11 @@ export function App() {
   const timers = useRef(new Map<string, number>())
 
   const sidebarOpen = narrow ? mobileOpen : !collapsed
+  const blockedIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const t of state.tasks) if (isBlocked(t, state.tasks)) ids.add(t.id)
+    return ids
+  }, [state.tasks])
   const searching = query.trim().length > 0
   const isCompletedView = !searching && view.kind === 'smart' && view.id === 'completed'
 
@@ -436,6 +480,10 @@ export function App() {
 
   const toggle = useCallback(
     (task: Task) => {
+      if (viewOnly) {
+        notify('View only: changes are not saved in this team space.')
+        return
+      }
       // Un-completing is immediate.
       if (task.done) {
         actions.toggleTask(task.id)
@@ -447,6 +495,18 @@ export function App() {
         return
       }
       // Completing plays the tick and strike first, then the row moves.
+      if (isBlocked(task, state.tasks)) {
+        const names = task.blockedBy
+          .map((id) => state.tasks.find((t) => t.id === id))
+          .filter((t): t is Task => !!t && !t.done)
+          .map((t) => t.title)
+        notify(
+          <>
+            Blocked by <span className="font-semibold">{names.join(', ')}</span>. Finish that first.
+          </>,
+        )
+        return
+      }
       if (completing.has(task.id)) {
         window.clearTimeout(timers.current.get(task.id))
         timers.current.delete(task.id)
@@ -469,7 +529,7 @@ export function App() {
       }, COMPLETE_DELAY)
       timers.current.set(task.id, timer)
     },
-    [actions, completing, finishToggle, notify],
+    [actions, completing, finishToggle, notify, state.tasks, viewOnly],
   )
 
   // ---- Reordering and drag and drop --------------------------------------------------
@@ -491,6 +551,10 @@ export function App() {
 
   const onDrop = useCallback(
     (task: Task, target: DropTarget) => {
+      if (viewOnly) {
+        notify('View only: changes are not saved in this team space.')
+        return
+      }
       if (target.kind === 'row') {
         const anchor = state.tasks.find((t) => t.id === target.id)
         if (anchor) placeNear(task, anchor, target.place)
@@ -519,7 +583,7 @@ export function App() {
         { label: 'Undo', run: () => actions.updateTask(task.id, before) },
       )
     },
-    [state.tasks, state.lists, placeNear, actions, notify, finishToggle, markArrived],
+    [state.tasks, state.lists, placeNear, actions, notify, finishToggle, markArrived, viewOnly],
   )
 
   const onMove = useCallback(
@@ -621,13 +685,13 @@ export function App() {
         setSyncStatus('offline')
         return 'offline'
       }
-      const remote = await fetchRemote()
+      const remote = await fetchRemote(spaceIdRef.current)
       lastPullAt.current = Date.now()
       const local = stateRef.current
       const base = syncBase.current ?? null
 
       if (!remote) {
-        const saved = await pushRemote(exportJson(local, null))
+        const saved = await pushRemote(exportJson(local, null), spaceIdRef.current)
         recordSnapshot(local, saved.updatedAt, saved.revision)
         setSyncError(null)
         setSyncStatus('synced')
@@ -644,7 +708,7 @@ export function App() {
       }
 
       if (!serverChanged && localDirty) {
-        const saved = await pushRemote(exportJson(local, null))
+        const saved = await pushRemote(exportJson(local, null), spaceIdRef.current)
         recordSnapshot(local, saved.updatedAt, saved.revision)
         setSyncError(null)
         setSyncStatus('synced')
@@ -668,7 +732,7 @@ export function App() {
         setSyncStatus('synced')
         return 'merged'
       }
-      const saved = await pushRemote(exportJson(merged, null))
+      const saved = await pushRemote(exportJson(merged, null), spaceIdRef.current)
       recordSnapshot(merged, saved.updatedAt, saved.revision)
       setSyncError(null)
       setSyncStatus('synced')
@@ -685,7 +749,7 @@ export function App() {
       setSyncError(null)
       try {
         await runSync(async () => {
-          const remote = await fetchRemote()
+          const remote = await fetchRemote(spaceIdRef.current)
           lastPullAt.current = Date.now()
           if (remote) {
             const remoteState = parseImport(remote.json).state
@@ -698,7 +762,7 @@ export function App() {
             )
           } else {
             const local = stateRef.current
-            const saved = await pushRemote(exportJson(local, null))
+            const saved = await pushRemote(exportJson(local, null), spaceIdRef.current)
             recordSnapshot(local, saved.updatedAt, saved.revision)
             notify(
               <>
@@ -732,10 +796,124 @@ export function App() {
     syncBase.current = null
     saveSyncSnapshot(null)
     lastPullAt.current = 0
+    setActiveSpace(null)
+    spaceIdRef.current = null
+    spaceRoleRef.current = null
+    try {
+      localStorage.removeItem(SPACE_KEY)
+    } catch {
+      /* storage blocked */
+    }
     setAccount(null)
     setSyncStatus('idle')
     notify('Signed out. Your tasks stay on this device.')
   }, [notify])
+
+  // Switch between personal tasks and a shared team space, loading its copy from the server.
+  const switchSpace = useCallback(
+    async (space: SpaceInfo | null) => {
+      if (spaceIdRef.current === (space?.id ?? null)) {
+        setActiveSpace(space)
+        return
+      }
+      try {
+        if (accountRef.current) await runSync(() => pullFromServer(false))
+      } catch {
+        /* keep the local copy */
+      }
+      syncBase.current = null
+      saveSyncSnapshot(null)
+      lastPullAt.current = 0
+      spaceIdRef.current = space?.id ?? null
+      spaceRoleRef.current = space?.role ?? null
+      setActiveSpace(space)
+      try {
+        if (space) localStorage.setItem(SPACE_KEY, JSON.stringify(space))
+        else localStorage.removeItem(SPACE_KEY)
+      } catch {
+        /* storage blocked */
+      }
+      setQuery('')
+      setDateFilter(null)
+      setTagFilter([])
+      setSelectedIds(new Set())
+      setView({ kind: 'smart', id: 'inbox' })
+      setSyncError(null)
+      if (!space) {
+        setSyncStatus('idle')
+        try {
+          await runSync(async () => {
+            if (!sessionVerified.current) {
+              const ok = await ensureSession()
+              if (!ok) return
+            }
+            await pullFromServer(false)
+          })
+        } catch {
+          /* offline: personal copy stays */
+        }
+        notify('Back to your personal tasks.')
+        return
+      }
+      setSyncStatus('syncing')
+      try {
+        await runSync(async () => {
+          if (!sessionVerified.current) {
+            const ok = await ensureSession()
+            if (!ok) return
+          }
+          const remote = await fetchRemote(space.id)
+          if (remote) {
+            const st = parseImport(remote.json).state
+            actions.replace(st)
+            recordSnapshot(st, remote.updatedAt, remote.revision)
+          }
+          setSyncStatus('synced')
+        })
+        notify(
+          <>
+            Opened team space <span className="font-semibold">{space.name}</span> ({space.role}).
+          </>
+        )
+      } catch (error) {
+        setSyncStatus('error')
+        setSyncError(syncReason(error))
+        notify('Could not load the team space. Check your connection.')
+      }
+    },
+    [actions, ensureSession, notify, pullFromServer, recordSnapshot, runSync],
+  )
+
+  // Join a team space from an invite code (typed in Settings, or inside an invite link).
+  const handleJoinCode = useCallback(
+    async (code: string) => {
+      try {
+        const joined = await joinSpace(code)
+        await switchSpace(joined.space)
+        notify(
+          <>
+            Joined team space <span className="font-semibold">{joined.space.name}</span> ({joined.space.role}).
+          </>
+        )
+      } catch (error) {
+        notify(error instanceof Error ? error.message : 'Could not join the team space with this code.')
+      }
+    },
+    [notify, switchSpace],
+  )
+
+  // After sign-in, finish a join that came from an invite link.
+  useEffect(() => {
+    if (!account) return
+    const code = loadPendingJoin()
+    if (!code) return
+    try {
+      localStorage.removeItem(PENDING_JOIN_KEY)
+    } catch {
+      /* ignore */
+    }
+    void handleJoinCode(code)
+  }, [account, handleJoinCode])
 
   const syncNow = useCallback(async () => {
     if (!account) return
@@ -789,6 +967,10 @@ export function App() {
   const currentSyncKey = syncKey(state)
   useEffect(() => {
     if (!account) return
+    if (spaceRoleRef.current === 'viewer') {
+      setSyncStatus('synced')
+      return
+    }
     if (syncBase.current && currentSyncKey === syncBase.current.key) {
       setSyncStatus((status) => (status === 'syncing' ? 'synced' : status))
       return
@@ -823,7 +1005,7 @@ export function App() {
             await pullFromServer(true)
             return
           }
-          const saved = await pushRemote(exportJson(latest, null))
+          const saved = await pushRemote(exportJson(latest, null), spaceIdRef.current)
           recordSnapshot(latest, saved.updatedAt, saved.revision)
           setSyncError(null)
           setSyncStatus('synced')
@@ -1028,6 +1210,34 @@ export function App() {
     })
   }, [state.tasks, selectedIds, actions, notify])
 
+  const bulkArchive = useCallback(() => {
+    const targets = state.tasks.filter((t) => selectedIds.has(t.id))
+    if (!targets.length) return
+    const prev = targets.map((t) => ({ id: t.id, archived: t.archived }))
+    for (const t of targets) actions.updateTask(t.id, { archived: true })
+    setSelectedIds(new Set())
+    notify(`Archived ${targets.length} ${targets.length === 1 ? 'task' : 'tasks'}`, {
+      label: 'Undo',
+      run: () => prev.forEach((p) => actions.updateTask(p.id, { archived: p.archived })),
+    })
+  }, [state.tasks, selectedIds, actions, notify])
+
+  const bulkMove = useCallback(
+    (listId: string | null) => {
+      const targets = state.tasks.filter((t) => selectedIds.has(t.id))
+      if (!targets.length) return
+      const prev = targets.map((t) => ({ id: t.id, listId: t.listId }))
+      for (const t of targets) actions.updateTask(t.id, { listId })
+      setSelectedIds(new Set())
+      const name = listId ? (state.lists.find((l) => l.id === listId)?.name ?? 'list') : 'Inbox'
+      notify(`Moved ${targets.length} ${targets.length === 1 ? 'task' : 'tasks'} to ${name}`, {
+        label: 'Undo',
+        run: () => prev.forEach((p) => actions.updateTask(p.id, { listId: p.listId })),
+      })
+    },
+    [state.tasks, state.lists, selectedIds, actions, notify],
+  )
+
   const bulkDelete = useCallback(() => {
     const targets = state.tasks.filter((t) => selectedIds.has(t.id))
     if (!targets.length) return
@@ -1172,6 +1382,38 @@ export function App() {
   const defaults = defaultsFor(view)
   const openTask = state.tasks.find((t) => t.id === openId) ?? null
 
+  if (locked && state.security?.pinHash) {
+    return <LockScreen pinHash={state.security.pinHash} onUnlock={() => setLocked(false)} />
+  }
+
+  if (joinCode) {
+    return (
+      <JoinLanding
+        code={joinCode}
+        onJoin={() => {
+          const code = joinCode
+          setJoinCode(null)
+          history.replaceState(null, '', '/')
+          if (!getToken()) {
+            try {
+              localStorage.setItem(PENDING_JOIN_KEY, code)
+            } catch {
+              /* storage blocked: the user can type the code in Settings */
+            }
+            notify('Sign in to join the team space.')
+            setSettingsOpen(true)
+            return
+          }
+          void handleJoinCode(code)
+        }}
+        onCancel={() => {
+          setJoinCode(null)
+          history.replaceState(null, '', '/')
+        }}
+      />
+    )
+  }
+
   const sidebar = (
     <Sidebar
       view={view}
@@ -1185,11 +1427,15 @@ export function App() {
       adding={addingList}
       onAdding={setAddingList}
       onAddList={(name) => {
+        if (viewOnly) {
+          notify('View only: changes are not saved in this team space.')
+          return
+        }
         const l = actions.addList(name, state.lists.length)
         selectView({ kind: 'list', id: l.id })
       }}
-      onUpdateList={actions.updateList}
-      onRemoveList={actions.removeList}
+      onUpdateList={(id, patch) => (viewOnly ? notify('View only: changes are not saved in this team space.') : actions.updateList(id, patch))}
+      onRemoveList={(id) => (viewOnly ? notify('View only: changes are not saved in this team space.') : actions.removeList(id))}
       onShareList={(list) => {
         const items = state.tasks
           .filter((t) => t.listId === list.id && !t.done)
@@ -1291,13 +1537,32 @@ export function App() {
                     <IconChip icon={current.icon} tone={current.tone} size={32} filled={current.filled} />
                   </span>
                   <h1 className="text-photo min-w-0 truncate text-[30px] leading-none font-semibold tracking-[-0.01em]">{current.title}</h1>
-                  {!searching && view.kind === 'smart' && view.id === 'today' && base.length > 0 && (
-                    <span className="frost ml-auto inline-flex shrink-0 items-center gap-2 rounded-full px-3 py-1 text-[12.5px] font-semibold text-ink-2 tabular-nums">
-                      <ProgressRing done={done.length} total={base.length} />
-                      {done.length}/{base.length}
-                    </span>
-                  )}
+                  <div className="ml-auto flex shrink-0 items-center gap-2">
+                    {!searching && view.kind === 'smart' && view.id === 'today' && base.length > 0 && (
+                      <span className="frost inline-flex shrink-0 items-center gap-2 rounded-full px-3 py-1 text-[12.5px] font-semibold text-ink-2 tabular-nums">
+                        <ProgressRing done={done.length} total={base.length} />
+                        {done.length}/{base.length}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setSettingsOpen(true)}
+                      aria-label="Share and team settings"
+                      className="frost inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-semibold text-ink-2 hover:bg-white/40 focus-visible:outline-2 focus-visible:outline-inbox"
+                    >
+                      <Share2 size={13} aria-hidden /> Share
+                    </button>
+                  </div>
                 </header>
+
+                {activeSpace && (
+                  <div className="frost mt-3 flex flex-wrap items-center gap-2 rounded-full px-3 py-1.5 text-[12.5px] font-semibold text-ink-2">
+                    <span className="truncate">Team space: {activeSpace.name}</span>
+                    <span className="rounded-full bg-inbox/12 px-2 py-0.5 text-[11px] text-inbox-ink capitalize">{activeSpace.role}</span>
+                    {activeSpace.role === 'viewer' && <span className="text-[11.5px] font-medium text-muted">View only: changes here are not saved.</span>}
+                    {activeSpace.role === 'uploader' && <span className="text-[11.5px] font-medium text-muted">Upload only: you can add files, but not edit tasks.</span>}
+                  </div>
+                )}
 
                 {isCompletedView ? (
                   <div className="app-enter mt-[18px]">
@@ -1316,10 +1581,28 @@ export function App() {
                 ) : (
                   <>
                     <div className="app-enter mt-[18px]" style={{ animationDelay: '60ms' }}>
+                      {viewOnly ? (
+                        <p className="frost rounded-[16px] px-4 py-3 text-[13.5px] text-ink-2">
+                          {uploadOnly
+                            ? 'You can add files to tasks here, but not change tasks. Open a task and use Add file.'
+                            : 'You have view-only access to this team space. Ask the owner if you need to make changes.'}
+                        </p>
+                      ) : (
                       <AddTaskBar
                         inputRef={addRef}
                         defaultDue={defaults.due ?? null}
                         defaultStarred={defaults.starred ?? false}
+                        templates={state.templates ?? []}
+                        onUseTemplate={(tpl) => {
+                          const listId = view.kind === 'list' && !searching ? view.id : null
+                          actions.addTask(tpl.title, taskFromTemplate(tpl, { due: defaults.due ?? null, listId }))
+                          if (searching) setQuery('')
+                          notify(
+                            <>
+                              Added <span className="font-semibold">{tpl.name}</span> from template.
+                            </>,
+                          )
+                        }}
                         onAdd={(raw, due, starred) => {
                           const parsed = parseQuickAdd(raw)
                           const title = parsed.title || raw
@@ -1339,21 +1622,109 @@ export function App() {
                           if (searching) setQuery('')
                         }}
                       />
+                      )}
                     </div>
 
                     <div className="app-enter mt-[13px]" style={{ animationDelay: '110ms' }}>
                       <SegmentedControl
-                        label="Filter by date"
-                        options={(!searching && view.kind === 'smart' && view.id === 'upcoming'
-                          ? DATE_FILTERS.filter((f) => f.id === 'tomorrow' || f.id === 'week' || f.id === 'later')
-                          : DATE_FILTERS
-                        ).map((f) => ({ id: f.id, label: f.label }))}
-                        value={dateFilter}
-                        onChange={setDateFilter}
+                        label="View layout"
+                        variant="solid"
+                        clearable={false}
+                        className="max-w-[300px]"
+                        options={[
+                          { id: 'list', label: 'List' },
+                          { id: 'board', label: 'Board' },
+                          { id: 'calendar', label: 'Calendar' },
+                        ]}
+                        value={state.prefs.layout}
+                        onChange={(value) => value && actions.setPrefs({ layout: value === 'board' || value === 'calendar' ? value : 'list' })}
                       />
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <div className="min-w-[200px] flex-1">
+                          <SegmentedControl
+                            label="Filter by date"
+                            options={(!searching && view.kind === 'smart' && view.id === 'upcoming'
+                              ? DATE_FILTERS.filter((f) => f.id === 'tomorrow' || f.id === 'week')
+                              : DATE_FILTERS
+                            ).map((f) => ({ id: f.id, label: f.label }))}
+                            value={dateFilter}
+                            onChange={setDateFilter}
+                          />
+                        </div>
+                        <select
+                          aria-label="Sort tasks"
+                          value={state.prefs.sort}
+                          onChange={(e) => actions.setPrefs({ sort: e.target.value === 'priority' || e.target.value === 'title' ? e.target.value : 'smart' })}
+                          className="h-[38px] rounded-full border border-line bg-paper px-3 text-[13px] font-medium text-ink-2 outline-none focus-visible:outline-2 focus-visible:outline-inbox"
+                        >
+                          <option value="smart">Sort: Due date</option>
+                          <option value="priority">Sort: Priority</option>
+                          <option value="title">Sort: Title</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => setSettingsOpen(true)}
+                          className="inline-flex h-[38px] items-center gap-1 rounded-full border border-dashed border-line-strong px-3 text-[13px] font-medium text-ink-2 hover:bg-hover focus-visible:outline-2 focus-visible:outline-inbox"
+                        >
+                          <Plus size={14} aria-hidden /> Add field
+                        </button>
+                      </div>
                       <AnimatePresence initial={false}>
                         {viewTags.length > 0 && <TagFilter key="tags" tags={viewTags} selected={tagFilter} onChange={setTagFilter} />}
                       </AnimatePresence>
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        {(state.savedFilters ?? []).map((f) => {
+                          const filter: DateFilter | null = (f.date as DateFilter | null) ?? null
+                          const active = query === f.query && dateFilter === filter && tagFilter.join(',') === f.tags.join(',')
+                          return (
+                            <span
+                              key={f.id}
+                              className={`inline-flex items-center gap-1 rounded-full pr-1 pl-2.5 text-[12.5px] font-medium ${
+                                active ? 'bg-inbox text-white' : 'frost text-ink-2'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setQuery(f.query)
+                                  setDateFilter(filter)
+                                  setTagFilter(f.tags)
+                                }}
+                                className="inline-flex items-center gap-1 py-1 focus-visible:outline-2 focus-visible:outline-inbox"
+                              >
+                                <Bookmark size={12} aria-hidden /> {f.name}
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Delete saved filter ${f.name}`}
+                                onClick={() => actions.removeSavedFilter(f.id)}
+                                className="grid size-5 place-items-center rounded-full hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-inbox"
+                              >
+                                <X size={12} />
+                              </button>
+                            </span>
+                          )
+                        })}
+                        {(dateFilter || tagFilter.length > 0 || query.trim()) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const tagNames = tagFilter.map((id) => state.tags.find((t) => t.id === id)?.name).filter(Boolean)
+                              const dateLabel = dateFilter ? DATE_FILTERS.find((d) => d.id === dateFilter)?.label : null
+                              const name = [dateLabel, ...tagNames.map((n) => `#${n}`), query.trim() ? `“${query.trim()}”` : null].filter(Boolean).join(' · ').slice(0, 40)
+                              actions.addSavedFilter({ id: uid(), name: name || 'Filter', date: dateFilter, tags: [...tagFilter], query: query.trim().slice(0, 100) })
+                              notify(
+                                <>
+                                  Saved filter <span className="font-semibold">{name}</span>
+                                </>
+                              )
+                            }}
+                            className="inline-flex items-center gap-1 rounded-full border border-dashed border-line-strong px-2.5 py-1 text-[12.5px] font-medium text-ink-2 hover:bg-hover focus-visible:outline-2 focus-visible:outline-inbox"
+                          >
+                            <Bookmark size={12} aria-hidden /> Save filter
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     <motion.div
@@ -1363,6 +1734,29 @@ export function App() {
                       transition={{ duration: 0.3, ease: EASE_OUT }}
                       className="mt-[8px]"
                     >
+                      {state.prefs.layout === 'board' ? (
+                        <BoardView
+                          open={open}
+                          sort={state.prefs.sort}
+                          empty={empty}
+                          blockedIds={blockedIds}
+                          onToggle={toggle}
+                          onOpen={(t) => setOpenId(t.id)}
+                        />
+                      ) : state.prefs.layout === 'calendar' ? (
+                        <CalendarView
+                          open={open}
+                          onOpen={(t) => setOpenId(t.id)}
+                          onAdd={(day) => {
+                            if (viewOnly) {
+                              notify('View only: changes are not saved in this team space.')
+                              return
+                            }
+                            const created = actions.addTask('New task', { due: day })
+                            setOpenId(created.id)
+                          }}
+                        />
+                      ) : (
                       <TaskView
                         flashId={flashId}
                         arrivedId={arrivedId}
@@ -1370,19 +1764,22 @@ export function App() {
                         done={done}
                         completing={completing}
                         selectedIds={selectedIds}
+                        blockedIds={blockedIds}
+                        sort={state.prefs.sort}
                         lists={state.lists}
                         tags={state.tags}
                         showList={searching || view.kind === 'smart'}
                         empty={empty}
                         onToggle={toggle}
-                        onStar={(t) => actions.updateTask(t.id, { starred: !t.starred })}
-                        onDue={(t, due) => actions.updateTask(t.id, { due })}
+                        onStar={(t) => (viewOnly ? notify('View only: changes are not saved in this team space.') : actions.updateTask(t.id, { starred: !t.starred }))}
+                        onDue={(t, due) => (viewOnly ? notify('View only: changes are not saved in this team space.') : actions.updateTask(t.id, { due }))}
                         onOpen={(t) => setOpenId(t.id)}
                         onSelect={selectTask}
                         onRemove={removeTaskWithUndo}
                         onMove={onMove}
                         onRescheduleOverdue={rescheduleOverdue}
                       />
+                      )}
                     </motion.div>
                   </>
                 )}
@@ -1393,23 +1790,70 @@ export function App() {
           <Suspense fallback={null}>
             <TaskDrawer
               task={openTask}
+              tasks={state.tasks}
               lists={state.lists}
               tags={state.tags}
+              fields={state.fields ?? []}
+              spaceId={activeSpace?.id ?? null}
               onClose={() => setOpenId(null)}
-              onUpdate={actions.updateTask}
+              onUpdate={(id, patch) => {
+                if (viewOnly) {
+                  const keys = Object.keys(patch)
+                  if (uploadOnly && keys.length > 0 && keys.every((k) => k === 'attachments')) {
+                    actions.updateTask(id, patch)
+                    return
+                  }
+                  notify(uploadOnly ? 'Upload only: you can add files, but not edit tasks in this space.' : 'View only: changes are not saved in this team space.')
+                  return
+                }
+                actions.updateTask(id, patch)
+              }}
               onToggle={(id) => {
+                if (viewOnly) {
+                  notify('View only: changes are not saved in this team space.')
+                  return
+                }
                 const t = state.tasks.find((x) => x.id === id)
                 if (!t) return
                 if (t.done) actions.toggleTask(id)
                 else finishToggle(t)
               }}
               onRemove={(id) => {
+                if (viewOnly) {
+                  notify('View only: changes are not saved in this team space.')
+                  return
+                }
                 const t = state.tasks.find((x) => x.id === id)
                 setOpenId(null)
                 if (t) removeTaskWithUndo(t)
                 else actions.removeTask(id)
               }}
               onCreateTag={(name) => actions.addTag(name, state.tags.length)}
+              onSaveTemplate={(task, name) => {
+                if (viewOnly) {
+                  notify('View only: changes are not saved in this team space.')
+                  return
+                }
+                actions.addTemplate(templateFromTask(task, name))
+                notify(
+                  <>
+                    Saved <span className="font-semibold">{name}</span> as a template.
+                  </>,
+                )
+              }}
+              onDuplicate={(task) => {
+                if (viewOnly) {
+                  notify('View only: changes are not saved in this team space.')
+                  return
+                }
+                const copy = actions.addTask(task.title, duplicateTask(task))
+                notify(
+                  <>
+                    Duplicated <span className="font-semibold">{task.title}</span>.
+                  </>,
+                  { label: 'Open', run: () => setOpenId(copy.id) },
+                )
+              }}
             />
 
             <SettingsSheet
@@ -1425,7 +1869,11 @@ export function App() {
               syncError={syncError}
               onSignedIn={(user) => void signedIn(user)}
               onSignOut={() => void doSignOut()}
+              onAccountDeleted={() => notify('Account and cloud copy deleted. Your tasks stay on this device.')}
+              activeSpace={activeSpace}
+              onSwitchSpace={(space) => void switchSpace(space)}
               onSyncNow={() => void syncNow()}
+              onLockNow={() => setLocked(true)}
               onNotice={(message, undo) => notify(message, undo ? { label: 'Undo', run: undo } : undefined)}
             />
 
@@ -1433,7 +1881,7 @@ export function App() {
           </Suspense>
 
           <AnimatePresence>
-            {selectedIds.size > 0 && (
+            {selectedIds.size > 0 && !viewOnly && (
               <motion.div
                 initial={{ opacity: 0, transform: 'translateY(16px)' }}
                 animate={{ opacity: 1, transform: 'translateY(0px)' }}
@@ -1447,6 +1895,31 @@ export function App() {
                   </button>
                   <button type="button" onClick={bulkToday} className="rounded-full bg-white/15 px-3 py-1 font-semibold hover:bg-white/25">
                     Today
+                  </button>
+                  <select
+                    aria-label="Move selected tasks to a list"
+                    value="pick"
+                    onChange={(e) => {
+                      const v = e.target.value
+                      if (v === 'pick') return
+                      bulkMove(v === 'inbox' ? null : v)
+                    }}
+                    className="h-7 rounded-full bg-white/15 px-2 text-[13px] font-semibold text-white outline-none hover:bg-white/25 focus-visible:outline-2 focus-visible:outline-white"
+                  >
+                    <option value="pick" className="text-ink">
+                      Move to…
+                    </option>
+                    <option value="inbox" className="text-ink">
+                      Inbox
+                    </option>
+                    {state.lists.map((l) => (
+                      <option key={l.id} value={l.id} className="text-ink">
+                        {l.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button type="button" onClick={bulkArchive} className="rounded-full bg-white/15 px-3 py-1 font-semibold hover:bg-white/25">
+                    Archive
                   </button>
                   <button type="button" onClick={bulkDelete} className="rounded-full bg-danger/80 px-3 py-1 font-semibold hover:bg-danger">
                     Delete

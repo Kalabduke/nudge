@@ -10,13 +10,26 @@ export type Env = {
   TELEGRAM_BOT_USERNAME?: string
   /** Google OAuth "Web application" client id. Public by design. */
   GOOGLE_CLIENT_ID?: string
+  /** API key for the AI helper (OpenAI-compatible). Keep it in Sites → Secrets. */
+  AI_API_KEY?: string
+  /** Optional model name; defaults to gpt-4o-mini. */
+  AI_MODEL?: string
+  /** Optional API base; defaults to https://api.openai.com/v1. */
+  AI_BASE_URL?: string
+  /** OpenID Connect single sign-on. */
+  OIDC_ISSUER?: string
+  OIDC_CLIENT_ID?: string
+  OIDC_CLIENT_SECRET?: string
+  OIDC_NAME?: string
+  /** Comma separated email domains allowed to sign in with SSO. */
+  OIDC_ALLOWED_EMAIL_DOMAINS?: string
 }
 
 export type AccountUser = {
   name: string
   username: string | null
   photo: string | null
-  provider: 'telegram' | 'google'
+  provider: 'telegram' | 'google' | 'oidc'
 }
 
 export const SESSION_COOKIE = 'tasky_session'
@@ -52,6 +65,12 @@ const SCHEMA = [
     profile_json TEXT,
     expires_at INTEGER NOT NULL,
     created_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS oidc_states (
+    state TEXT PRIMARY KEY,
+    verifier TEXT NOT NULL,
+    nonce TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
   )`,
 ]
 
@@ -132,7 +151,7 @@ export async function userForToken(db: D1Database, token: string | undefined): P
        WHERE s.token = ?`,
     )
     .bind(tokenHash)
-    .first<{ id: string; provider: 'telegram' | 'google'; name: string; username: string | null; photo: string | null; created_at: number }>()
+    .first<{ id: string; provider: 'telegram' | 'google' | 'oidc'; name: string; username: string | null; photo: string | null; created_at: number }>()
   if (!row) return null
   if (Date.now() - row.created_at > SESSION_TTL_MS) {
     await db.prepare('DELETE FROM sessions WHERE token = ?').bind(tokenHash).run()

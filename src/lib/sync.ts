@@ -14,7 +14,19 @@ const SYNC_BASE_KEY = 'tasky:syncBase'
 
 /** Canonical JSON key for the synced parts of State (excludes local device wallpaper). */
 export function syncKey(state: State): string {
-  return JSON.stringify([state.tasks, state.lists, state.tags, state.prefs, state.fired ?? []])
+  return JSON.stringify([
+    state.tasks,
+    state.lists,
+    state.tags,
+    state.templates ?? [],
+    state.savedFilters ?? [],
+    state.fields ?? [],
+    state.rules ?? [],
+    state.security ?? null,
+    state.audit ?? [],
+    state.prefs,
+    state.fired ?? [],
+  ])
 }
 
 export function loadSyncSnapshot(): SyncSnapshot | null {
@@ -167,12 +179,25 @@ export function mergeStates(base: State | null, local: State, remote: State): St
   const baseTasks = base?.tasks ?? []
   const baseLists = base?.lists ?? []
   const baseTags = base?.tags ?? []
+  const baseTemplates = base?.templates ?? []
+  const templates = mergeById(baseTemplates, local.templates ?? [], remote.templates ?? [], (_b, l) => l)
+  const savedFilters = mergeById(base?.savedFilters ?? [], local.savedFilters ?? [], remote.savedFilters ?? [], (_b, l) => l)
+  const fields = mergeById(base?.fields ?? [], local.fields ?? [], remote.fields ?? [], (_b, l) => l)
+  const rules = mergeById(base?.rules ?? [], local.rules ?? [], remote.rules ?? [], (_b, l) => l)
+  const audit = mergeById(base?.audit ?? [], local.audit ?? [], remote.audit ?? [], (_b, l) => l).slice(-200)
+  const security = remote.security ?? local.security
   const fired = [...new Set([...(remote.fired ?? []), ...(local.fired ?? [])])].slice(-200)
 
   return {
     tasks: mergeById(baseTasks, local.tasks, remote.tasks, mergeTaskConflict),
     lists: mergeById(baseLists, local.lists, remote.lists, (_b, l) => l),
     tags: mergeById(baseTags, local.tags, remote.tags, (_b, l) => l),
+    ...(templates.length ? { templates } : {}),
+    ...(savedFilters.length ? { savedFilters } : {}),
+    ...(fields.length ? { fields } : {}),
+    ...(rules.length ? { rules } : {}),
+    ...(audit.length ? { audit } : {}),
+    ...(security?.pinHash ? { security } : {}),
     prefs: mergePrefs(base?.prefs, local.prefs, remote.prefs),
     ...(fired.length ? { fired } : {}),
   }

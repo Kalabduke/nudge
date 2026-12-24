@@ -1,9 +1,11 @@
-import { Check, CloudOff, ExternalLink, LogOut, RefreshCw } from 'lucide-react'
+import { Check, CloudOff, ExternalLink, LogOut, RefreshCw, ShieldOff, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '../components/Button'
 import {
   claimBrowserLogin,
+  deleteAccount,
+  revokeOtherSessions,
   isProductionOrigin,
   signInWithGoogle,
   signInWithTelegram,
@@ -22,6 +24,8 @@ type Props = {
   onSyncNow: () => void
   /** Why the last sync failed, when the server said why. */
   syncError?: string | null
+  /** Called after the account and its cloud data are deleted. */
+  onAccountDeleted?: () => void
 }
 
 declare global {
@@ -38,9 +42,13 @@ declare global {
 }
 
 /** Account section: sign in with Telegram or Google, sync, sign out. */
-export function AccountPanel({ user, config, status, onSignedIn, onSignOut, onSyncNow, syncError }: Props) {
+export function AccountPanel({ user, config, status, onSignedIn, onSignOut, onSyncNow, syncError, onAccountDeleted }: Props) {
   const [busy, setBusy] = useState<AccountUser['provider'] | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [sessionBusy, setSessionBusy] = useState(false)
+  const [sessionMsg, setSessionMsg] = useState<string | null>(null)
+  const [deleteText, setDeleteText] = useState('')
+  const [deleting, setDeleting] = useState(false)
   const [relay, setRelay] = useState<AuthRelayChallenge | null>(null)
   const telegramRef = useRef<HTMLDivElement>(null)
   const googleRef = useRef<HTMLDivElement>(null)
@@ -66,7 +74,11 @@ export function AccountPanel({ user, config, status, onSignedIn, onSignOut, onSy
       setRelay(challenge)
       window.open(challenge.loginUrl, '_blank', 'noopener,noreferrer')
     } catch (e) {
-      setError(e instanceof Error ? e.message : `Could not start ${provider === 'telegram' ? 'Telegram' : 'Google'} sign-in.`)
+      setError(
+        e instanceof Error
+          ? e.message
+          : `Could not start ${provider === 'telegram' ? 'Telegram' : provider === 'google' ? 'Google' : 'single sign-on'} sign-in.`,
+      )
     } finally {
       setBusy(null)
     }
@@ -183,7 +195,9 @@ export function AccountPanel({ user, config, status, onSignedIn, onSignOut, onSy
           )}
           <div className="min-w-0 flex-1">
             <p className="truncate text-[14.5px] font-semibold text-ink">{user.name}</p>
-            <p className="truncate text-[12.5px] text-muted">{user.username ?? (user.provider === 'telegram' ? 'Telegram account' : 'Google account')}</p>
+            <p className="truncate text-[12.5px] text-muted">
+              {user.username ?? (user.provider === 'telegram' ? 'Telegram account' : user.provider === 'google' ? 'Google account' : 'Single sign-on account')}
+            </p>
           </div>
           <span className="flex items-center gap-1 text-[12.5px] text-muted">
             {status === 'syncing' ? (
@@ -215,11 +229,67 @@ export function AccountPanel({ user, config, status, onSignedIn, onSignOut, onSy
           </p>
         )}
         <p className="mt-2 text-[13px] leading-snug text-muted">Your tasks are saved to your account. Open Nudge on another device and sign in with the same account to get them.</p>
+        <div className="mt-4 rounded-[16px] border border-line px-4 py-3">
+          <p className="text-[13.5px] font-semibold text-ink">Other devices</p>
+          <p className="mt-0.5 text-[12.5px] leading-snug text-muted">Sign out every other device that is signed in to this account. This device stays signed in.</p>
+          <Button
+            size="sm"
+            variant="secondary"
+            className="mt-2"
+            loading={sessionBusy}
+            onClick={() => {
+              setSessionBusy(true)
+              setSessionMsg(null)
+              revokeOtherSessions()
+                .then((n) => setSessionMsg(n ? `Signed out ${n} other ${n === 1 ? 'device' : 'devices'}.` : 'No other devices were signed in.'))
+                .catch((e: unknown) => setSessionMsg(e instanceof Error ? e.message : 'Could not sign out other devices.'))
+                .finally(() => setSessionBusy(false))
+            }}
+          >
+            <ShieldOff size={14} /> Sign out other devices
+          </Button>
+          {sessionMsg && <p className="mt-1.5 text-[12.5px] text-ink-2">{sessionMsg}</p>}
+        </div>
+        <div className="mt-3 rounded-[16px] border border-danger/40 px-4 py-3">
+          <p className="text-[13.5px] font-semibold text-danger-ink">Delete account</p>
+          <p className="mt-0.5 text-[12.5px] leading-snug text-muted">
+            This deletes your account and cloud copy (tasks, reminders, sessions). The copy on this device stays. This cannot be undone. Type DELETE to confirm.
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <input
+              value={deleteText}
+              onChange={(e) => setDeleteText(e.target.value)}
+              placeholder="Type DELETE"
+              aria-label="Type DELETE to confirm account deletion"
+              className="h-9 min-w-0 flex-1 rounded-[10px] border border-line bg-field px-3 text-[13.5px] text-ink outline-none focus-visible:outline-2 focus-visible:outline-inbox"
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              className="!h-9 shrink-0 !text-danger-ink"
+              loading={deleting}
+              disabled={deleteText !== 'DELETE'}
+              onClick={() => {
+                setDeleting(true)
+                setError(null)
+                deleteAccount()
+                  .then(() => {
+                    onAccountDeleted?.()
+                    onSignOut()
+                  })
+                  .catch((e: unknown) => setError(e instanceof Error ? e.message : 'Could not delete the account.'))
+                  .finally(() => setDeleting(false))
+              }}
+            >
+              <Trash2 size={14} /> Delete account
+            </Button>
+          </div>
+        </div>
       </div>
     )
   }
 
-  const ready = Boolean(config?.telegramBot || config?.googleClientId)
+  const ready = Boolean(config?.telegramBot || config?.googleClientId || config?.oidcName)
   if (!ready) {
     return (
       <p className="rounded-[12px] border border-line px-3 py-2 text-[13px] leading-snug text-muted">
@@ -242,6 +312,18 @@ export function AccountPanel({ user, config, status, onSignedIn, onSignOut, onSy
             ) : (
               <Button size="sm" variant="secondary" loading={busy === 'telegram'} disabled={!!busy || !!relay} onClick={() => void startRelayLogin('telegram')}>
                 <ExternalLink size={14} /> Sign in with Telegram
+              </Button>
+            )}
+          </div>
+        )}
+        {config?.oidcName && (
+          <div>
+            <p className="mb-1.5 text-[13px] font-semibold text-ink-2">{config.oidcName}</p>
+            {relay?.provider === 'oidc' ? (
+              <RelayWaiting loginUrl={relay.loginUrl} label={config.oidcName} onCancel={() => setRelay(null)} />
+            ) : (
+              <Button size="sm" variant="secondary" loading={busy === 'oidc'} disabled={!!busy || !!relay} onClick={() => void startRelayLogin('oidc')}>
+                <ExternalLink size={14} /> Sign in with {config.oidcName}
               </Button>
             )}
           </div>

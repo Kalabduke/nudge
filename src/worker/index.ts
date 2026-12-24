@@ -2,11 +2,29 @@ import { Hono } from 'hono'
 
 import { cleanReminders, deviceStatus, lastTick, publicKey, runTick, saveDevice, syncUserPushReminders, takeDue, type PushReminder } from './push'
 import { readShare, saveShare } from './shares'
+import { deleteFile, deleteSpaceFiles, deleteUserFiles, ensureFilesSchema, getFileMeta, MAX_FILE_BYTES, readFileBytes, saveFile } from './files'
+import { exchangeOidcCode, oidcConfig, oidcDiscovery, pkceChallenge, verifyOidcToken } from './oidc'
+import {
+  createInvite,
+  createSpace,
+  deleteSpace,
+  ensureSpacesSchema,
+  getSpace,
+  joinByCode,
+  listMembers,
+  listSpaces,
+  memberRole,
+  parseMemberRole,
+  removeMember,
+  setMemberRole,
+  updateSpace,
+} from './spaces'
 import {
   claimAuthChallenge,
   completeAuthChallenge,
   createSession,
   deleteSession,
+  randomToken,
   ensureSchema,
   isAuthChallengePending,
   startAuthChallenge,
@@ -51,8 +69,8 @@ app.use('/api/*', async (c, next) => {
     c.header('access-control-allow-origin', origin)
     c.header('vary', 'Origin')
   }
-  c.header('access-control-allow-headers', 'authorization, content-type, x-device-secret')
-  c.header('access-control-allow-methods', 'GET, POST, PUT, OPTIONS')
+  c.header('access-control-allow-headers', 'authorization, content-type, x-device-secret, x-file-name, x-file-type')
+  c.header('access-control-allow-methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
   c.header('access-control-max-age', '86400')
   if (c.req.method === 'OPTIONS') return c.body(null, 204)
   await next()
@@ -92,6 +110,8 @@ app.get('/api/config', (c) => {
     {
       telegramBot: telegramToken && telegramBot ? telegramBot : null,
       googleClientId: c.env.GOOGLE_CLIENT_ID || null,
+      oidcName: oidcConfig(c.env)?.name ?? null,
+      ai: Boolean(c.env.AI_API_KEY),
     },
     200,
     { 'cache-control': 'public, max-age=300' },
@@ -249,7 +269,7 @@ async function handleRelayStart(c: { env: Env; json: (body: unknown, status: num
 
 async function handleRelayClaim(
   c: { env: Env; req: { json: () => Promise<unknown> }; json: (body: unknown, status: number, headers?: Record<string, string>) => Response },
-  provider: 'telegram' | 'google',
+  provider: 'telegram' | 'google' | 'oidc',
 ) {
   let body: { state?: unknown; claimSecret?: unknown }
   try {
@@ -346,6 +366,95 @@ app.post('/api/auth/google/complete', async (c) => {
 app.post('/api/auth/telegram/claim', (c) => handleRelayClaim(c, 'telegram'))
 app.post('/api/auth/google/claim', (c) => handleRelayClaim(c, 'google'))
 
+// ---- OpenID Connect single sign-on -----------------------------------------
+
+const OIDC_REDIRECT_URI = `${AUTH_RELAY_ORIGIN}/api/auth/oidc/callback`
+
+app.post('/api/auth/oidc/start', async (c) => {
+  const config = oidcConfig(c.env)
+  if (!config) return badRequest(c, 'Single sign-on is not set up.', 503)
+  try {
+    await ensureSchema(c.env.DB)
+    const { state, claimSecret, expiresAt } = await startAuthChallenge(c.env.DB, 'oidc')
+    const verifier = randomToken() + randomToken()
+    const nonce = randomToken()
+    await c.env.DB.prepare('INSERT INTO oidc_states (state, verifier, nonce, expires_at) VALUES (?, ?, ?, ?)').bind(state, verifier, nonce, expiresAt).run()
+    return c.json({ state, claimSecret, expiresAt, loginUrl: `${AUTH_RELAY_ORIGIN}/api/auth/oidc/login?state=${state}` }, 200, PRIVATE)
+  } catch {
+    return badRequest(c, 'Could not start single sign-on.', 500)
+  }
+})
+
+app.get('/api/auth/oidc/login', async (c) => {
+  const config = oidcConfig(c.env)
+  if (!config) return badRequest(c, 'Single sign-on is not set up.', 503)
+  const state = c.req.query('state') ?? ''
+  if (!/^[0-9a-f]{64}$/.test(state)) return c.html(authRelayShell('<p class="note err">Invalid sign-in link.</p>'), 400, PRIVATE)
+  try {
+    await ensureSchema(c.env.DB)
+    const pending = await isAuthChallengePending(c.env.DB, 'oidc', state)
+    const row = await c.env.DB.prepare('SELECT verifier, nonce, expires_at FROM oidc_states WHERE state = ?')
+      .bind(state)
+      .first<{ verifier: string; nonce: string; expires_at: number }>()
+    if (!pending || !row || row.expires_at <= Date.now()) {
+      return c.html(authRelayShell('<p class="note err">This sign-in link has expired or was already used. Start again from Nudge.</p>'), 400, PRIVATE)
+    }
+    const discovery = await oidcDiscovery(config.issuer)
+    const url = new URL(discovery.authorization_endpoint)
+    url.searchParams.set('response_type', 'code')
+    url.searchParams.set('client_id', config.clientId)
+    url.searchParams.set('redirect_uri', OIDC_REDIRECT_URI)
+    url.searchParams.set('scope', 'openid email profile')
+    url.searchParams.set('state', state)
+    url.searchParams.set('nonce', row.nonce)
+    url.searchParams.set('code_challenge', await pkceChallenge(row.verifier))
+    url.searchParams.set('code_challenge_method', 'S256')
+    return c.redirect(url.toString(), 302)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Could not start single sign-on.'
+    return c.html(authRelayShell(`<p class="note err">${escapeHtml(message)}</p>`), 502, PRIVATE)
+  }
+})
+
+app.get('/api/auth/oidc/callback', async (c) => {
+  const config = oidcConfig(c.env)
+  if (!config) return badRequest(c, 'Single sign-on is not set up.', 503)
+  const state = c.req.query('state') ?? ''
+  const code = c.req.query('code') ?? ''
+  const fail = c.req.query('error_description') || c.req.query('error')
+  if (fail) return c.html(authRelayShell(`<p class="note err">${escapeHtml(String(fail))}</p>`), 400, PRIVATE)
+  if (!/^[0-9a-f]{64}$/.test(state) || !code) {
+    return c.html(authRelayShell('<p class="note err">Invalid sign-in reply.</p>'), 400, PRIVATE)
+  }
+  try {
+    await ensureSchema(c.env.DB)
+    const row = await c.env.DB.prepare('SELECT verifier, nonce, expires_at FROM oidc_states WHERE state = ?')
+      .bind(state)
+      .first<{ verifier: string; nonce: string; expires_at: number }>()
+    if (!row || row.expires_at <= Date.now()) {
+      return c.html(authRelayShell('<p class="note err">This sign-in link has expired. Start again from Nudge.</p>'), 400, PRIVATE)
+    }
+    const discovery = await oidcDiscovery(config.issuer)
+    const idToken = await exchangeOidcCode(discovery, config, code, OIDC_REDIRECT_URI, row.verifier)
+    await completeAuthChallenge(c.env.DB, 'oidc', state, () =>
+      verifyOidcToken(idToken, {
+        issuer: config.issuer,
+        clientId: config.clientId,
+        nonce: row.nonce,
+        jwksUri: discovery.jwks_uri,
+        allowedDomains: c.env.OIDC_ALLOWED_EMAIL_DOMAINS,
+      }),
+    )
+    await c.env.DB.prepare('DELETE FROM oidc_states WHERE state = ?').bind(state).run()
+    return c.html(authRelayShell('<p class="note ok">Signed in! Return to Nudge — you can close this tab.</p>'), 200, PRIVATE)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Could not sign in.'
+    return c.html(authRelayShell(`<p class="note err">${escapeHtml(message)}</p>`), 400, PRIVATE)
+  }
+})
+
+app.post('/api/auth/oidc/claim', (c) => handleRelayClaim(c, 'oidc'))
+
 app.post('/api/auth/telegram', async (c) => {
   if (!c.env.TELEGRAM_BOT_TOKEN) return badRequest(c, 'Telegram sign-in is not set up.', 503)
 
@@ -437,6 +546,337 @@ app.get('/api/data', async (c) => {
     return c.json({ data: row ? { json: row.json, updatedAt: row.updated_at, revision: row.revision } : null }, 200, PRIVATE)
   } catch {
     return badRequest(c, 'Could not load your tasks.', 500)
+  }
+})
+
+const AI_PROMPTS: Record<string, string> = {
+  summary: 'Summarize the task notes in one or two short sentences. Reply with plain text only.',
+  subtasks: 'Suggest 3 to 5 short subtasks for this task. Reply with one subtask per line, no numbers or bullets.',
+  rewrite: 'Rewrite the task title to be clear, short and direct. Reply with the title only, on one line.',
+}
+
+// AI helper: a small proxy so the API key never reaches the browser. Sign-in required.
+app.post('/api/ai', async (c) => {
+  try {
+    await ensureSchema(c.env.DB)
+    const found = await userForToken(c.env.DB, bearer(c))
+    if (!found) return badRequest(c, 'Sign in first.', 401)
+    const key = c.env.AI_API_KEY
+    if (!key) return badRequest(c, 'AI is not set up. Add AI_API_KEY in Secrets, then redeploy.', 503)
+
+    let body: { mode?: unknown; title?: unknown; notes?: unknown }
+    try {
+      body = (await c.req.json()) as typeof body
+    } catch {
+      return badRequest(c, 'Bad request.')
+    }
+    const mode = typeof body.mode === 'string' ? body.mode : ''
+    const prompt = AI_PROMPTS[mode]
+    if (!prompt) return badRequest(c, 'Unknown AI action.')
+    const title = typeof body.title === 'string' ? body.title.slice(0, 300) : ''
+    const notes = typeof body.notes === 'string' ? body.notes.slice(0, 3000) : ''
+    if (!title.trim() && !notes.trim()) return badRequest(c, 'Add a title or notes first.')
+
+    const base = (c.env.AI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '')
+    if (!base.startsWith('https://')) return badRequest(c, 'AI_BASE_URL must use https.', 500)
+    const res = await fetch(`${base}/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+      body: JSON.stringify({
+        model: c.env.AI_MODEL || 'gpt-4o-mini',
+        temperature: 0.3,
+        max_tokens: 400,
+        messages: [
+          { role: 'system', content: prompt },
+          { role: 'user', content: `Title: ${title}\nNotes: ${notes}` },
+        ],
+      }),
+    })
+    if (!res.ok) return badRequest(c, 'The AI service did not answer. Try again later.', 502)
+    const data = (await res.json()) as { choices?: { message?: { content?: unknown } }[] }
+    const raw = data?.choices?.[0]?.message?.content
+    const text = typeof raw === 'string' ? raw.trim().slice(0, 4000) : ''
+    if (!text) return badRequest(c, 'The AI service returned no text.', 502)
+    return c.json({ text }, 200, PRIVATE)
+  } catch {
+    return badRequest(c, 'Could not reach the AI service.', 502)
+  }
+})
+
+async function tokenHash(token: string | undefined): Promise<string | null> {
+  if (!token || !/^[0-9a-f]{64}$/.test(token)) return null
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+app.get('/api/sessions', async (c) => {
+  try {
+    await ensureSchema(c.env.DB)
+    const found = await userForToken(c.env.DB, bearer(c))
+    if (!found) return badRequest(c, 'Sign in first.', 401)
+    const current = await tokenHash(bearer(c))
+    const rows = await c.env.DB.prepare('SELECT token, created_at FROM sessions WHERE user_id = ? ORDER BY created_at DESC').bind(found.id).all<{ token: string; created_at: number }>()
+    const sessions = (rows?.results ?? []).map((r) => ({ createdAt: r.created_at, current: r.token === current }))
+    return c.json({ sessions }, 200, PRIVATE)
+  } catch {
+    return badRequest(c, 'Could not load sessions.', 500)
+  }
+})
+
+app.post('/api/sessions/revoke-others', async (c) => {
+  try {
+    await ensureSchema(c.env.DB)
+    const found = await userForToken(c.env.DB, bearer(c))
+    if (!found) return badRequest(c, 'Sign in first.', 401)
+    const current = await tokenHash(bearer(c))
+    if (!current) return badRequest(c, 'Sign in first.', 401)
+    const result = await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').bind(found.id, current).run()
+    return c.json({ ok: true, removed: Number(result?.meta?.changes ?? 0) }, 200, PRIVATE)
+  } catch {
+    return badRequest(c, 'Could not sign out other devices.', 500)
+  }
+})
+
+// ---- Shared team spaces ---------------------------------------------------
+
+app.get('/api/spaces', async (c) => {
+  try {
+    await ensureSchema(c.env.DB)
+    const found = await userForToken(c.env.DB, bearer(c))
+    if (!found) return badRequest(c, 'Sign in first.', 401)
+    await ensureSpacesSchema(c.env.DB)
+    return c.json({ spaces: await listSpaces(c.env.DB, found.id) }, 200, PRIVATE)
+  } catch {
+    return badRequest(c, 'Could not load team spaces.', 500)
+  }
+})
+
+app.post('/api/spaces', async (c) => {
+  try {
+    await ensureSchema(c.env.DB)
+    const found = await userForToken(c.env.DB, bearer(c))
+    if (!found) return badRequest(c, 'Sign in first.', 401)
+    await ensureSpacesSchema(c.env.DB)
+    let body: { name?: unknown; json?: unknown }
+    try {
+      body = (await c.req.json()) as typeof body
+    } catch {
+      return badRequest(c, 'Bad request.')
+    }
+    const name = typeof body.name === 'string' ? body.name.trim().slice(0, 60) : ''
+    if (!name) return badRequest(c, 'Type a name for the team space.')
+    const json = typeof body.json === 'string' && body.json.startsWith('{') ? body.json : '{"tasks":[],"lists":[]}'
+    if (json.length > MAX_DATA_BYTES) return badRequest(c, 'Your data is too large to sync.', 413)
+    const space = await createSpace(c.env.DB, name, found.id, json)
+    return c.json({ space }, 200, PRIVATE)
+  } catch {
+    return badRequest(c, 'Could not create the team space.', 500)
+  }
+})
+
+app.post('/api/spaces/join', async (c) => {
+  try {
+    await ensureSchema(c.env.DB)
+    const found = await userForToken(c.env.DB, bearer(c))
+    if (!found) return badRequest(c, 'Sign in first.', 401)
+    await ensureSpacesSchema(c.env.DB)
+    let body: { code?: unknown }
+    try {
+      body = (await c.req.json()) as typeof body
+    } catch {
+      return badRequest(c, 'Bad request.')
+    }
+    const code = typeof body.code === 'string' ? body.code.trim() : ''
+    if (!code) return badRequest(c, 'Type an invite code.')
+    const joined = await joinByCode(c.env.DB, code, found.id)
+    if (!joined) return badRequest(c, 'That invite code is not valid or has expired.', 404)
+    return c.json({ space: { ...joined, already: undefined }, already: joined.already }, 200, PRIVATE)
+  } catch {
+    return badRequest(c, 'Could not join the team space.', 500)
+  }
+})
+
+app.get('/api/spaces/:id', async (c) => {
+  try {
+    await ensureSchema(c.env.DB)
+    const found = await userForToken(c.env.DB, bearer(c))
+    if (!found) return badRequest(c, 'Sign in first.', 401)
+    await ensureSpacesSchema(c.env.DB)
+    const id = c.req.param('id')
+    const role = await memberRole(c.env.DB, id, found.id)
+    if (!role) return badRequest(c, 'You are not a member of this team space.', 403)
+    const space = await getSpace(c.env.DB, id)
+    if (!space) return badRequest(c, 'Team space not found.', 404)
+    return c.json(
+      { space: { id: space.id, name: space.name, role, json: space.json, updatedAt: space.updated_at, revision: space.revision } },
+      200,
+      PRIVATE,
+    )
+  } catch {
+    return badRequest(c, 'Could not load the team space.', 500)
+  }
+})
+
+app.put('/api/spaces/:id', async (c) => {
+  try {
+    await ensureSchema(c.env.DB)
+    const found = await userForToken(c.env.DB, bearer(c))
+    if (!found) return badRequest(c, 'Sign in first.', 401)
+    await ensureSpacesSchema(c.env.DB)
+    const id = c.req.param('id')
+    const role = await memberRole(c.env.DB, id, found.id)
+    if (!role) return badRequest(c, 'You are not a member of this team space.', 403)
+    if (role !== 'owner' && role !== 'editor') return badRequest(c, 'You cannot edit tasks in this team space.', 403)
+    let json = ''
+    try {
+      const body = (await c.req.json()) as { json?: unknown }
+      json = typeof body.json === 'string' ? body.json : ''
+    } catch {
+      return badRequest(c, 'Bad request.')
+    }
+    if (!json.startsWith('{')) return badRequest(c, 'That is not Nudge data.')
+    if (json.length > MAX_DATA_BYTES) return badRequest(c, 'Your data is too large to sync.', 413)
+    const saved = await updateSpace(c.env.DB, id, json)
+    return c.json({ ok: true, updatedAt: saved.updatedAt, revision: saved.revision }, 200, PRIVATE)
+  } catch {
+    return badRequest(c, 'Could not save the team space.', 500)
+  }
+})
+
+app.post('/api/spaces/:id/invite', async (c) => {
+  try {
+    await ensureSchema(c.env.DB)
+    const found = await userForToken(c.env.DB, bearer(c))
+    if (!found) return badRequest(c, 'Sign in first.', 401)
+    await ensureSpacesSchema(c.env.DB)
+    const id = c.req.param('id')
+    const role = await memberRole(c.env.DB, id, found.id)
+    if (role !== 'owner') return badRequest(c, 'Only the owner can invite people.', 403)
+    let body: { role?: unknown }
+    try {
+      body = (await c.req.json()) as typeof body
+    } catch {
+      return badRequest(c, 'Bad request.')
+    }
+    const inviteRole = parseMemberRole(body.role) ?? 'editor'
+    return c.json({ invite: await createInvite(c.env.DB, id, inviteRole, found.id) }, 200, PRIVATE)
+  } catch {
+    return badRequest(c, 'Could not create an invite.', 500)
+  }
+})
+
+app.get('/api/spaces/:id/members', async (c) => {
+  try {
+    await ensureSchema(c.env.DB)
+    const found = await userForToken(c.env.DB, bearer(c))
+    if (!found) return badRequest(c, 'Sign in first.', 401)
+    await ensureSpacesSchema(c.env.DB)
+    const id = c.req.param('id')
+    const role = await memberRole(c.env.DB, id, found.id)
+    if (!role) return badRequest(c, 'You are not a member of this team space.', 403)
+    return c.json({ members: await listMembers(c.env.DB, id), role }, 200, PRIVATE)
+  } catch {
+    return badRequest(c, 'Could not load members.', 500)
+  }
+})
+
+app.patch('/api/spaces/:id/members/:userId', async (c) => {
+  try {
+    await ensureSchema(c.env.DB)
+    const found = await userForToken(c.env.DB, bearer(c))
+    if (!found) return badRequest(c, 'Sign in first.', 401)
+    await ensureSpacesSchema(c.env.DB)
+    const id = c.req.param('id')
+    const role = await memberRole(c.env.DB, id, found.id)
+    if (role !== 'owner') return badRequest(c, 'Only the owner can change roles.', 403)
+    let body: { role?: unknown }
+    try {
+      body = (await c.req.json()) as typeof body
+    } catch {
+      return badRequest(c, 'Bad request.')
+    }
+    const nextRole = parseMemberRole(body.role)
+    if (!nextRole) return badRequest(c, 'Role must be editor, uploader or viewer.')
+    const changed = await setMemberRole(c.env.DB, id, c.req.param('userId'), nextRole)
+    if (!changed) return badRequest(c, 'Member not found, or the owner role cannot change.', 404)
+    return c.json({ ok: true }, 200, PRIVATE)
+  } catch {
+    return badRequest(c, 'Could not change the role.', 500)
+  }
+})
+
+app.post('/api/spaces/:id/leave', async (c) => {
+  try {
+    await ensureSchema(c.env.DB)
+    const found = await userForToken(c.env.DB, bearer(c))
+    if (!found) return badRequest(c, 'Sign in first.', 401)
+    await ensureSpacesSchema(c.env.DB)
+    const id = c.req.param('id')
+    const role = await memberRole(c.env.DB, id, found.id)
+    if (!role) return badRequest(c, 'You are not a member of this team space.', 403)
+    if (role === 'owner') return badRequest(c, 'The owner cannot leave. Delete the team space instead.', 403)
+    await removeMember(c.env.DB, id, found.id)
+    return c.json({ ok: true }, 200, PRIVATE)
+  } catch {
+    return badRequest(c, 'Could not leave the team space.', 500)
+  }
+})
+
+app.delete('/api/spaces/:id/members/:userId', async (c) => {
+  try {
+    await ensureSchema(c.env.DB)
+    const found = await userForToken(c.env.DB, bearer(c))
+    if (!found) return badRequest(c, 'Sign in first.', 401)
+    await ensureSpacesSchema(c.env.DB)
+    const id = c.req.param('id')
+    const role = await memberRole(c.env.DB, id, found.id)
+    if (!role) return badRequest(c, 'You are not a member of this team space.', 403)
+    const target = c.req.param('userId')
+    if (target !== found.id && role !== 'owner') return badRequest(c, 'Only the owner can remove members.', 403)
+    const removed = await removeMember(c.env.DB, id, target)
+    if (!removed) return badRequest(c, 'Member not found, or the owner cannot leave.', 404)
+    return c.json({ ok: true }, 200, PRIVATE)
+  } catch {
+    return badRequest(c, 'Could not remove the member.', 500)
+  }
+})
+
+app.delete('/api/spaces/:id', async (c) => {
+  try {
+    await ensureSchema(c.env.DB)
+    const found = await userForToken(c.env.DB, bearer(c))
+    if (!found) return badRequest(c, 'Sign in first.', 401)
+    await ensureSpacesSchema(c.env.DB)
+    const id = c.req.param('id')
+    const role = await memberRole(c.env.DB, id, found.id)
+    if (role !== 'owner') return badRequest(c, 'Only the owner can delete a team space.', 403)
+    await ensureFilesSchema(c.env.DB).catch(() => undefined)
+    await deleteSpace(c.env.DB, id)
+    await deleteSpaceFiles(c.env.DB, id).catch(() => undefined)
+    return c.json({ ok: true }, 200, PRIVATE)
+  } catch {
+    return badRequest(c, 'Could not delete the team space.', 500)
+  }
+})
+
+app.delete('/api/account', async (c) => {
+  try {
+    await ensureSchema(c.env.DB)
+    const found = await userForToken(c.env.DB, bearer(c))
+    if (!found) return badRequest(c, 'Sign in first.', 401)
+    await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(found.id).run()
+    await c.env.DB.prepare('DELETE FROM sync_data WHERE user_id = ?').bind(found.id).run()
+    await ensureFilesSchema(c.env.DB).catch(() => undefined)
+    await deleteUserFiles(c.env.DB, found.id).catch(() => undefined)
+    try {
+      await c.env.DB.prepare('DELETE FROM push_devices WHERE user_id = ?').bind(found.id).run()
+    } catch {
+      /* push tables may not exist on an old database */
+    }
+    await c.env.DB.prepare('DELETE FROM users WHERE id = ?').bind(found.id).run()
+    return c.json({ ok: true }, 200, PRIVATE)
+  } catch {
+    return badRequest(c, 'Could not delete the account.', 500)
   }
 })
 
@@ -556,6 +996,99 @@ app.get('/api/push/tick', async (c) => {
     return c.json({ sent: await runTick(c.env.DB, true), at: await lastTick(c.env.DB) }, 200, PRIVATE)
   } catch {
     return c.json({ sent: 0 }, 200, PRIVATE)
+  }
+})
+
+// ---- Files for attachments -----------------------------------------------------------
+// Binary uploads live in D1 in chunks. Personal files are visible to the owner;
+// team-space files are visible to all members, and editors/owners can change them.
+
+async function fileRole(c: { env: { DB: D1Database } }, spaceId: string, userId: string) {
+  await ensureSpacesSchema(c.env.DB)
+  return await memberRole(c.env.DB, spaceId, userId)
+}
+
+app.post('/api/files', async (c) => {
+  try {
+    await ensureSchema(c.env.DB)
+    await ensureFilesSchema(c.env.DB)
+    const found = await userForToken(c.env.DB, bearer(c))
+    if (!found) return badRequest(c, 'Sign in first.', 401)
+    const spaceIdRaw = c.req.query('spaceId') ?? ''
+    let spaceId: string | null = null
+    if (spaceIdRaw) {
+      const role = await fileRole(c, spaceIdRaw, found.id)
+      if (!role) return badRequest(c, 'You are not a member of this team space.', 403)
+      if (role === 'viewer') return badRequest(c, 'View only: you cannot add files in this team space.', 403)
+      spaceId = spaceIdRaw
+    }
+    let rawName = ''
+    const headerName = c.req.header('x-file-name') ?? ''
+    try {
+      rawName = decodeURIComponent(headerName)
+    } catch {
+      rawName = headerName
+    }
+    const name = rawName.trim().slice(0, 120) || 'File'
+    const type = (c.req.header('x-file-type') || 'application/octet-stream').slice(0, 100)
+    const bytes = new Uint8Array(await c.req.arrayBuffer())
+    if (bytes.length === 0) return badRequest(c, 'That file is empty.')
+    if (bytes.length > MAX_FILE_BYTES) return badRequest(c, 'File is larger than 30 MB.', 413)
+    const saved = await saveFile(c.env.DB, found.id, spaceId, name, type, bytes)
+    return c.json({ file: { id: saved.id, name: saved.name, type: saved.type, size: saved.size } }, 201, PRIVATE)
+  } catch {
+    return badRequest(c, 'Could not upload the file.', 500)
+  }
+})
+
+app.get('/api/files/:id', async (c) => {
+  try {
+    await ensureSchema(c.env.DB)
+    await ensureFilesSchema(c.env.DB)
+    const found = await userForToken(c.env.DB, bearer(c))
+    if (!found) return badRequest(c, 'Sign in first.', 401)
+    const id = c.req.param('id')
+    if (!/^[0-9a-f]{16}$/.test(id)) return badRequest(c, 'File not found.', 404)
+    const meta = await getFileMeta(c.env.DB, id)
+    if (!meta) return badRequest(c, 'File not found.', 404)
+    const allowed = meta.ownerId === found.id || (meta.spaceId ? Boolean(await fileRole(c, meta.spaceId, found.id)) : false)
+    if (!allowed) return badRequest(c, 'You cannot open this file.', 403)
+    const bytes = await readFileBytes(c.env.DB, id, meta.encoding)
+    if (!bytes) return badRequest(c, 'File not found.', 404)
+    return new Response(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, {
+      status: 200,
+      headers: {
+        'content-type': meta.type,
+        'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(meta.name)}`,
+        'content-length': String(bytes.length),
+        'cache-control': 'private, no-store',
+      },
+    })
+  } catch {
+    return badRequest(c, 'Could not load the file.', 500)
+  }
+})
+
+app.delete('/api/files/:id', async (c) => {
+  try {
+    await ensureSchema(c.env.DB)
+    await ensureFilesSchema(c.env.DB)
+    const found = await userForToken(c.env.DB, bearer(c))
+    if (!found) return badRequest(c, 'Sign in first.', 401)
+    const id = c.req.param('id')
+    if (!/^[0-9a-f]{16}$/.test(id)) return badRequest(c, 'File not found.', 404)
+    const meta = await getFileMeta(c.env.DB, id)
+    if (!meta) return c.json({ ok: true }, 200, PRIVATE)
+    let allowed = meta.ownerId === found.id
+    if (!allowed && meta.spaceId) {
+      const role = await fileRole(c, meta.spaceId, found.id)
+      allowed = role === 'owner' || role === 'editor' || role === 'uploader'
+    }
+    if (!allowed) return badRequest(c, 'You cannot remove this file.', 403)
+    await deleteFile(c.env.DB, id)
+    return c.json({ ok: true }, 200, PRIVATE)
+  } catch {
+    return badRequest(c, 'Could not remove the file.', 500)
   }
 })
 

@@ -61,13 +61,18 @@ function matchesDate(task: Task, date: DateIntent | null): boolean {
   }
 }
 
-/** 3 when the title starts with the words, 2 when it contains them, 1 for notes. */
+/** 3 when the title starts with the words, 2 when it contains them, 1 for notes, comments, links or subtasks. */
 function score(task: Task, text: string): number {
   if (!text) return 1
   const title = task.title.toLowerCase()
   if (title.startsWith(text)) return 3
   if (title.includes(text)) return 2
-  return task.notes.toLowerCase().includes(text) ? 1 : 0
+  const inBody =
+    task.notes.toLowerCase().includes(text) ||
+    (task.comments ?? []).some((c) => c.text.toLowerCase().includes(text)) ||
+    (task.links ?? []).some((l) => l.toLowerCase().includes(text)) ||
+    (task.subtasks ?? []).some((s) => s.title.toLowerCase().includes(text))
+  return inBody ? 1 : 0
 }
 
 /** Tasks that match the words and the date, best match first. */

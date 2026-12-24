@@ -1,32 +1,38 @@
-import { CalendarDays, Plus, X } from 'lucide-react'
+import { CalendarDays, LayoutTemplate, Plus, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useRef, useState, type RefObject } from 'react'
 
 import { DatePicker } from '../components/DatePicker'
 import { IconButton } from '../components/IconButton'
+import { MenuItem, MenuLabel } from '../components/Menu'
 import { Popover } from '../components/Popover'
 import { StarButton } from '../components/StarButton'
 import { COPY } from '../data'
 import { shortLabel } from '../lib/dates'
+import type { Template } from './store'
 
 type Props = {
   inputRef: RefObject<HTMLInputElement | null>
   /** Date and star the current view would give a new task. */
   defaultDue: string | null
   defaultStarred: boolean
+  templates: Template[]
   onAdd: (title: string, due: string | null, starred: boolean) => void
+  onUseTemplate: (template: Template) => void
 }
 
 /**
  * The frosted "Add a task…" pill. Enter adds; the calendar and star preset the
  * new task; `#tag` and `!high` inside the text are parsed by the caller.
  */
-export function AddTaskBar({ inputRef, defaultDue, defaultStarred, onAdd }: Props) {
+export function AddTaskBar({ inputRef, defaultDue, defaultStarred, templates, onAdd, onUseTemplate }: Props) {
   const [title, setTitle] = useState('')
   const [due, setDue] = useState<string | null | undefined>(undefined)
   const [starred, setStarred] = useState<boolean | undefined>(undefined)
   const [picking, setPicking] = useState(false)
+  const [tplOpen, setTplOpen] = useState(false)
   const calRef = useRef<HTMLButtonElement>(null)
+  const tplRef = useRef<HTMLButtonElement>(null)
 
   const effectiveDue = due === undefined ? defaultDue : due
   const effectiveStar = starred ?? defaultStarred
@@ -85,6 +91,30 @@ export function AddTaskBar({ inputRef, defaultDue, defaultStarred, onAdd }: Prop
           </motion.span>
         )}
       </AnimatePresence>
+      <IconButton ref={tplRef} variant="glass" label="Use a template" active={tplOpen} onClick={() => setTplOpen((p) => !p)}>
+        <LayoutTemplate size={19} strokeWidth={1.7} />
+      </IconButton>
+      <Popover open={tplOpen} onClose={() => setTplOpen(false)} anchorRef={tplRef} label="Task templates" width={240}>
+        <ul className="flex max-h-[240px] flex-col overflow-y-auto">
+          {templates.map((tpl) => (
+            <li key={tpl.id}>
+              <MenuItem
+                leading={<LayoutTemplate size={16} className="text-muted" aria-hidden />}
+                label={tpl.name}
+                onClick={() => {
+                  onUseTemplate(tpl)
+                  setTplOpen(false)
+                }}
+              />
+            </li>
+          ))}
+          {templates.length === 0 && (
+            <li>
+              <MenuLabel>No templates yet. Open a task and press Template to save one.</MenuLabel>
+            </li>
+          )}
+        </ul>
+      </Popover>
       <IconButton
         ref={calRef}
         variant="glass"

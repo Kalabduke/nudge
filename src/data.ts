@@ -16,7 +16,7 @@ export const STORAGE_KEY = 'tasky:v2'
 /** Round-1 key; read once and migrated into STORAGE_KEY. */
 export const LEGACY_STORAGE_KEY = 'tasky:v1'
 
-export type SmartListId = 'inbox' | 'today' | 'upcoming' | 'starred' | 'completed'
+export type SmartListId = 'inbox' | 'today' | 'upcoming' | 'starred' | 'completed' | 'archived'
 
 export type Tone = 'inbox' | 'today' | 'upcoming' | 'starred' | 'teal' | 'rose' | 'green' | 'slate'
 
@@ -77,6 +77,17 @@ export const SMART_LISTS: { id: SmartListId; name: string; tone: Tone; empty: Em
       body: 'Tick a task and it lands here, grouped by the day you finished it.',
       doneTitle: 'Nothing completed yet',
       doneBody: 'Tick a task and it lands here.',
+    },
+  },
+  {
+    id: 'archived',
+    name: 'Archive',
+    tone: 'slate',
+    empty: {
+      title: 'Archive is empty',
+      body: 'Archive a task from its drawer to keep it out of the way.',
+      doneTitle: 'Archive is empty',
+      doneBody: 'Archive a task from its drawer to keep it out of the way.',
     },
   },
 ]

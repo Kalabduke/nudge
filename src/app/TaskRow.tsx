@@ -1,4 +1,4 @@
-import { Bell, CalendarDays, Repeat2 } from 'lucide-react'
+import { Bell, CalendarDays, Lock, Repeat2 } from 'lucide-react'
 import { useRef, useState } from 'react'
 
 import { Checkbox } from '../components/Checkbox'
@@ -23,6 +23,8 @@ type Props = {
   completing: boolean
   /** Selected for bulk actions. */
   selected?: boolean
+  /** Blocked by an open task: shows a lock. */
+  blocked?: boolean
   /** The reminder just came due: the row glows once or twice. */
   flash?: boolean
   /** The task just moved here: the row lands with a short highlight. */
@@ -47,7 +49,7 @@ const MAX_TAGS = 2
  * and stretches over the whole pill, so the row is one click target without
  * nesting interactive elements.
  */
-export function TaskRow({ task, completing, selected, flash, arrive, list, tags, onToggle, onStar, onDue, onOpen, onSelect, onRemove, onMove }: Props) {
+export function TaskRow({ task, completing, selected, blocked, flash, arrive, list, tags, onToggle, onStar, onDue, onOpen, onSelect, onRemove, onMove }: Props) {
   const done = task.done || completing
   const [picking, setPicking] = useState(false)
   const calRef = useRef<HTMLButtonElement>(null)
@@ -144,6 +146,11 @@ export function TaskRow({ task, completing, selected, flash, arrive, list, tags,
           <span className="hidden items-center gap-1.5 text-[12.5px] font-semibold text-muted sm:inline-flex">
             <span className="size-2 rounded-full" style={{ background: toneSolid(list.tone) }} />
             {list.name}
+          </span>
+        )}
+        {blocked && !done && (
+          <span role="img" aria-label="Blocked by another task" title="Blocked by another task" className="text-rose">
+            <Lock size={14} strokeWidth={2.2} aria-hidden />
           </span>
         )}
         {task.remindAt !== null && !done && (

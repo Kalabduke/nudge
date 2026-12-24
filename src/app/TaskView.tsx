@@ -7,7 +7,7 @@ import { SectionLabel } from '../components/SectionLabel'
 import { GROUP_LABELS, type Tone } from '../data'
 import { bucketOf, type DateBucket } from '../lib/dates'
 import { TaskRow } from './TaskRow'
-import { byDueThenOrder, taskScheduleKey, type Tag, type Task, type TaskList } from './store'
+import { sortTasks, taskScheduleKey, type Tag, type Task, type TaskList, type TaskSort } from './store'
 
 const ORDER: DateBucket[] = ['overdue', 'today', 'tomorrow', 'week', 'later', 'none']
 
@@ -18,6 +18,8 @@ type Props = {
   done: Task[]
   completing: Set<string>
   selectedIds?: Set<string>
+  blockedIds?: Set<string>
+  sort?: TaskSort
   lists: TaskList[]
   tags: Tag[]
   /** Show the list name on rows (smart lists and search, not inside a list). */
@@ -48,13 +50,13 @@ export const rowMotion = {
 }
 
 /** Group open tasks by due-date (or reminder-date) bucket, sorted by date then manual order. */
-export function groupOpen(open: Task[]) {
+export function groupOpen(open: Task[], sort: TaskSort = 'smart') {
   const by = new Map<DateBucket, Task[]>()
   for (const t of open) {
     const b = bucketOf(taskScheduleKey(t))
     by.set(b, [...(by.get(b) ?? []), t])
   }
-  return ORDER.filter((b) => by.has(b)).map((b) => ({ bucket: b, tasks: by.get(b)!.sort(byDueThenOrder) }))
+  return ORDER.filter((b) => by.has(b)).map((b) => ({ bucket: b, tasks: sortTasks(by.get(b)!, sort) }))
 }
 
 /** Open tasks grouped by due date, then a collapsible Completed group. */
@@ -63,6 +65,8 @@ export function TaskView({
   done,
   completing,
   selectedIds,
+  blockedIds,
+  sort = 'smart',
   lists,
   tags,
   showList,
@@ -81,7 +85,7 @@ export function TaskView({
   const [showDone, setShowDone] = useState(false)
   const mountedAt = useRef(Date.now())
 
-  const groups = useMemo(() => groupOpen(open), [open])
+  const groups = useMemo(() => groupOpen(open, sort), [open, sort])
   const doneSorted = useMemo(() => [...done].sort((a, b) => (b.completedAt ?? 0) - (a.completedAt ?? 0)), [done])
 
   let index = 0
@@ -102,6 +106,7 @@ export function TaskView({
         task={t}
         completing={completing.has(t.id)}
         selected={selectedIds?.has(t.id)}
+        blocked={blockedIds?.has(t.id)}
         flash={flashId === t.id}
         arrive={arrivedId === t.id}
         list={showList ? lists.find((l) => l.id === t.listId) : undefined}

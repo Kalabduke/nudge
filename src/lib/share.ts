@@ -20,7 +20,12 @@ export async function shareList(name: string, tasks: SharedTask[]): Promise<stri
   if (!response.ok) throw new Error('Could not share this list')
   const body = (await response.json()) as { code?: string }
   if (!body.code) throw new Error('Could not share this list')
-  return `https://tasky-ovgbgk.freebuff.site/s/${body.code}`
+  // Use the current site so local and preview links open the same server that stored the copy.
+  const origin =
+    typeof location !== 'undefined' && (location.protocol === 'http:' || location.protocol === 'https:')
+      ? location.origin
+      : 'https://tasky-ovgbgk.freebuff.site'
+  return `${origin}/s/${body.code}`
 }
 
 /** Read a shared list from its code. */
@@ -53,4 +58,38 @@ export async function sendLink(url: string, title: string): Promise<boolean> {
   } catch {
     return false
   }
+}
+
+/** Web link that joins a team space. The code is inside the link. */
+export function inviteLink(code: string): string {
+  return `https://tasky-ovgbgk.freebuff.site/join/${code}`
+}
+
+/** The invite code in `/join/<code>`, or null on a normal page. */
+export function inviteCodeFromPath(): string | null {
+  const match = /^\/join\/([0-9a-f]{12})\/?$/i.exec(location.pathname)
+  return match ? match[1] : null
+}
+
+export type DownloadLink = { id: 'windows' | 'linux' | 'android'; label: string; file: string; url: string }
+
+/** Installer download links on the latest GitHub release for this app version. */
+export function downloadLinks(version: string): DownloadLink[] {
+  const v = version.trim().replace(/^v/, '')
+  const base = `https://github.com/Kalabduke/nudge/releases/download/v${v}`
+  return [
+    { id: 'windows', label: 'Download for Windows (.exe)', file: `Nudge-Setup-${v}.exe`, url: `${base}/Nudge-Setup-${v}.exe` },
+    { id: 'linux', label: 'Download for Linux (AppImage)', file: `Nudge-${v}-x86_64.AppImage`, url: `${base}/Nudge-${v}-x86_64.AppImage` },
+    { id: 'android', label: 'Download for Android (.apk)', file: `Nudge-${v}-android.apk`, url: `${base}/Nudge-${v}-android.apk` },
+  ]
+}
+
+/** True when this page runs inside the installed desktop, Android or home-screen app. */
+export function isInstalledApp(): boolean {
+  if (typeof window === 'undefined') return false
+  const w = window as Window & { nudgeDesktop?: unknown; Capacitor?: { isNativePlatform?: () => boolean }; navigator?: Navigator & { standalone?: boolean } }
+  if (w.nudgeDesktop) return true
+  if (w.Capacitor?.isNativePlatform?.() === true) return true
+  if (w.navigator?.standalone === true) return true
+  return typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches
 }

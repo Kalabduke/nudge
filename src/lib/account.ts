@@ -6,13 +6,15 @@ export type AccountUser = {
   name: string
   username: string | null
   photo: string | null
-  provider: 'telegram' | 'google'
+  provider: 'telegram' | 'google' | 'oidc'
 }
 
 export type ServerConfig = {
   /** The bot's username without @, or null when Telegram is not set up. */
   telegramBot: string | null
   googleClientId: string | null
+  /** Display name of the single sign-on provider, or null when not set up. */
+  oidcName?: string | null
 }
 
 export type RemoteData = {
@@ -70,7 +72,7 @@ export function loadCachedUser(): AccountUser | null {
     const raw = localStorage.getItem(USER_KEY)
     if (!raw) return null
     const parsed = JSON.parse(raw) as Partial<AccountUser>
-    if (typeof parsed?.name === 'string' && (parsed.provider === 'google' || parsed.provider === 'telegram')) {
+    if (typeof parsed?.name === 'string' && (parsed.provider === 'google' || parsed.provider === 'telegram' || parsed.provider === 'oidc')) {
       return {
         name: parsed.name,
         username: typeof parsed.username === 'string' ? parsed.username : null,
@@ -226,10 +228,89 @@ export async function signOut(): Promise<void> {
   }
 }
 
-export async function fetchRemote(): Promise<RemoteData | null> {
+export async function fetchRemote(spaceId?: string | null): Promise<RemoteData | null> {
+  if (spaceId) {
+    const res = await request<{ space: { json: string; updatedAt: number; revision: number } }>(`/api/spaces/${spaceId}`)
+    return { json: res.space.json, updatedAt: res.space.updatedAt, revision: res.space.revision }
+  }
   return (await request<{ data: RemoteData | null }>('/api/data')).data
 }
 
-export async function pushRemote(json: string): Promise<{ updatedAt: number; revision: number }> {
+export async function pushRemote(json: string, spaceId?: string | null): Promise<{ updatedAt: number; revision: number }> {
+  if (spaceId) {
+    return await request<{ updatedAt: number; revision: number }>(`/api/spaces/${spaceId}`, { method: 'PUT', body: JSON.stringify({ json }) })
+  }
   return await request<{ updatedAt: number; revision: number }>('/api/data', { method: 'PUT', body: JSON.stringify({ json }) })
+}
+
+export type SessionInfo = { createdAt: number; current: boolean }
+
+/** Sign-in sessions on this account, newest first. */
+export async function fetchSessions(): Promise<SessionInfo[]> {
+  return (await request<{ sessions: SessionInfo[] }>('/api/sessions')).sessions
+}
+
+/** Sign out every other device; this one stays signed in. Returns how many were removed. */
+export async function revokeOtherSessions(): Promise<number> {
+  return (await request<{ removed: number }>('/api/sessions/revoke-others', { method: 'POST' })).removed
+}
+
+/** Delete the account and its cloud data. The local copy on this device stays. */
+export async function deleteAccount(): Promise<void> {
+  await request('/api/account', { method: 'DELETE' })
+  setToken(null)
+  saveCachedUser(null)
+}
+
+export type SpaceRole = 'owner' | 'editor' | 'uploader' | 'viewer'
+export type MemberRole = 'editor' | 'uploader' | 'viewer'
+export type SpaceInfo = { id: string; name: string; role: SpaceRole; updatedAt?: number; revision?: number }
+export type SpaceMember = { userId: string; name: string; role: SpaceRole; joinedAt: number }
+
+/** Team spaces this account belongs to. */
+export async function fetchSpaces(): Promise<SpaceInfo[]> {
+  return (await request<{ spaces: SpaceInfo[] }>('/api/spaces')).spaces
+}
+
+/** Create a team space, starting from the given JSON copy of tasks. */
+export async function createSpace(name: string, json: string): Promise<SpaceInfo> {
+  return (await request<{ space: SpaceInfo }>('/api/spaces', { method: 'POST', body: JSON.stringify({ name, json }) })).space
+}
+
+/** Make an invite code for a space (owner only). */
+export async function inviteToSpace(spaceId: string, role: MemberRole): Promise<{ code: string; expiresAt: number }> {
+  return (
+    await request<{ invite: { code: string; expiresAt: number } }>(`/api/spaces/${spaceId}/invite`, {
+      method: 'POST',
+      body: JSON.stringify({ role }),
+    })
+  ).invite
+}
+
+/** Join a team space with an invite code. */
+export async function joinSpace(code: string): Promise<{ space: SpaceInfo; already: boolean }> {
+  return await request<{ space: SpaceInfo; already: boolean }>('/api/spaces/join', { method: 'POST', body: JSON.stringify({ code }) })
+}
+
+export async function fetchSpaceMembers(spaceId: string): Promise<SpaceMember[]> {
+  return (await request<{ members: SpaceMember[] }>(`/api/spaces/${spaceId}/members`)).members
+}
+
+export async function setSpaceMemberRole(spaceId: string, userId: string, role: MemberRole): Promise<void> {
+  await request(`/api/spaces/${spaceId}/members/${encodeURIComponent(userId)}`, { method: 'PATCH', body: JSON.stringify({ role }) })
+}
+
+/** Remove a member (owner) or leave the space (anyone but the owner). */
+export async function removeSpaceMember(spaceId: string, userId: string): Promise<void> {
+  await request(`/api/spaces/${spaceId}/members/${encodeURIComponent(userId)}`, { method: 'DELETE' })
+}
+
+/** Delete a team space and its data (owner only). */
+export async function deleteTeamSpace(spaceId: string): Promise<void> {
+  await request(`/api/spaces/${spaceId}`, { method: 'DELETE' })
+}
+
+/** Leave a team space (not the owner). */
+export async function leaveSpace(spaceId: string): Promise<void> {
+  await request(`/api/spaces/${spaceId}/leave`, { method: 'POST' })
 }

@@ -1,4 +1,4 @@
-import { Bell, BellOff, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clock, Inbox, Plus, Repeat2, Trash2, X } from 'lucide-react'
+import { Archive, Bell, BellOff, Bookmark, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clock, Copy, Download, Inbox, Link2, Lock, MoreHorizontal, Paperclip, Plus, Repeat2, RotateCcw, Sparkles, Trash2, X } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 
 import { Button } from '../components/Button'
@@ -7,7 +7,7 @@ import { DatePicker } from '../components/DatePicker'
 import { Drawer } from '../components/Drawer'
 import { DueBadge } from '../components/DueBadge'
 import { IconButton } from '../components/IconButton'
-import { MenuItem, MenuLabel } from '../components/Menu'
+import { MenuItem, MenuLabel, MenuSeparator } from '../components/Menu'
 import { Popover } from '../components/Popover'
 import { PRIORITY_COLOR } from '../components/PriorityFlag'
 import { SegmentedControl } from '../components/SegmentedControl'
@@ -25,17 +25,26 @@ import { RepeatPicker, repeatLabel } from './RepeatPicker'
 import { Subtasks } from './Subtasks'
 import { TagPicker } from './TagPicker'
 import { LIST_ICONS } from './listIcons'
-import { nextDue, type Tag, type Task, type TaskList } from './store'
+import { MAX_ATTACHMENT_BYTES, nextDue, uid, type CustomField, type Tag, type Task, type TaskAttachment, type TaskList } from './store'
+import { deleteAttachment, deleteRemoteAttachment, fetchAttachmentUrl, getAttachment, INLINE_ATTACHMENT_LIMIT, putAttachment, uploadAttachment } from '../lib/attachments'
+import { getToken } from '../lib/account'
+import { askAi, type AiMode } from '../lib/ai'
 
 type Props = {
   task: Task | null
+  tasks: Task[]
   lists: TaskList[]
   tags: Tag[]
+  fields?: CustomField[]
   onClose: () => void
   onUpdate: (id: string, patch: Partial<Task>) => void
   onToggle: (id: string) => void
   onRemove: (id: string) => void
   onCreateTag: (name: string) => Tag
+  onSaveTemplate: (task: Task, name: string) => void
+  onDuplicate: (task: Task) => void
+  /** Active team space, so uploaded files are visible to its members. */
+  spaceId?: string | null
 }
 
 const created = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
@@ -54,10 +63,51 @@ export function TaskDrawer({ task, ...rest }: Props) {
   )
 }
 
-type Picking = 'date' | 'list' | 'repeat' | 'tags' | 'remind' | null
+type Picking = 'date' | 'list' | 'blocked' | 'repeat' | 'tags' | 'remind' | null
 
-function DrawerBody({ task, lists, tags, onClose, onUpdate, onToggle, onRemove, onCreateTag }: Props & { task: Task }) {
+function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, onToggle, onRemove, onCreateTag, onSaveTemplate, onDuplicate, spaceId = null }: Props & { task: Task }) {
   const [title, setTitle] = useState(task.title)
+  const [savedTpl, setSavedTpl] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const menuRef = useRef<HTMLButtonElement>(null)
+  const [commentDraft, setCommentDraft] = useState('')
+  const [linkDraft, setLinkDraft] = useState('')
+  const [attachError, setAttachError] = useState<string | null>(null)
+  const [attachBusy, setAttachBusy] = useState(false)
+  const attachRef = useRef<HTMLInputElement>(null)
+  const [aiBusy, setAiBusy] = useState<AiMode | null>(null)
+  const [aiKind, setAiKind] = useState<AiMode>('summary')
+  const [aiResult, setAiResult] = useState('')
+  const [aiError, setAiError] = useState<string | null>(null)
+  const runAi = (mode: AiMode) => {
+    setAiBusy(mode)
+    setAiKind(mode)
+    setAiError(null)
+    setAiResult('')
+    askAi(mode, task.title, task.notes)
+      .then(setAiResult)
+      .catch((e) => setAiError(e instanceof Error ? e.message : 'The AI service did not answer.'))
+      .finally(() => setAiBusy(null))
+  }
+  const applyAi = () => {
+    if (!aiResult) return
+    if (aiKind === 'summary') update({ notes: task.notes.trim() ? `${task.notes}\n\n${aiResult}` : aiResult })
+    else if (aiKind === 'rewrite') {
+      const nextTitle = aiResult.split('\n')[0].trim().slice(0, 200)
+      if (nextTitle) {
+        setTitle(nextTitle)
+        update({ title: nextTitle })
+      }
+    } else if (aiKind === 'subtasks') {
+      const lines = aiResult
+        .split('\n')
+        .map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim())
+        .filter(Boolean)
+        .slice(0, 8)
+      if (lines.length) update({ subtasks: [...task.subtasks, ...lines.map((t) => ({ id: uid(), title: t.slice(0, 200), done: false }))] })
+    }
+    setAiResult('')
+  }
   const { calendar } = usePrefs()
   const dateText = (key: string) => (calendar === 'ethiopic' ? formatEthiopian(key) : longLabel(key))
   const [picking, setPicking] = useState<Picking>(null)
@@ -65,6 +115,7 @@ function DrawerBody({ task, lists, tags, onClose, onUpdate, onToggle, onRemove, 
   const refs = {
     date: useRef<HTMLButtonElement>(null),
     list: useRef<HTMLButtonElement>(null),
+    blocked: useRef<HTMLButtonElement>(null),
     repeat: useRef<HTMLButtonElement>(null),
     tags: useRef<HTMLButtonElement>(null),
     remind: useRef<HTMLButtonElement>(null),
@@ -72,6 +123,8 @@ function DrawerBody({ task, lists, tags, onClose, onUpdate, onToggle, onRemove, 
   const titleRef = useRef<HTMLTextAreaElement>(null)
   const list = lists.find((l) => l.id === task.listId)
   const ListIcon = list ? LIST_ICONS[list.icon].icon : Inbox
+  const blockers = task.blockedBy.map((id) => tasks.find((x) => x.id === id)).filter((x): x is Task => !!x)
+  const candidates = tasks.filter((x) => x.id !== task.id && (!x.done || task.blockedBy.includes(x.id)))
   const update = (patch: Partial<Task>) => onUpdate(task.id, patch)
   const toggle = (p: Exclude<Picking, null>) => setPicking(picking === p ? null : p)
   const taskTags = task.tags.map((id) => tags.find((t) => t.id === id)).filter((t): t is Tag => !!t)
@@ -89,13 +142,139 @@ function DrawerBody({ task, lists, tags, onClose, onUpdate, onToggle, onRemove, 
     else setTitle(task.title)
   }
 
+  const addComment = () => {
+    const text = commentDraft.trim()
+    if (!text) return
+    update({ comments: [...task.comments, { id: uid(), text: text.slice(0, 500), at: Date.now() }] })
+    setCommentDraft('')
+  }
+
+  const addAttachment = (file: File | undefined) => {
+    if (!file) return
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      setAttachError('File is larger than 30 MB.')
+      return
+    }
+    if (task.attachments.length >= 5) {
+      setAttachError('A task can have up to 5 files.')
+      return
+    }
+    const name = file.name.slice(0, 120)
+    const type = (file.type || 'application/octet-stream').slice(0, 100)
+    if (getToken()) {
+      // Signed in: put the file on the server so other devices and team members get it.
+      setAttachBusy(true)
+      uploadAttachment(file, spaceId)
+        .then((remote) => {
+          update({
+            attachments: [...task.attachments, { id: remote.id, name, type, data: '', size: file.size, remote: true }],
+          })
+          setAttachError(null)
+        })
+        .catch((e: unknown) => setAttachError(e instanceof Error ? e.message : 'Could not upload that file.'))
+        .finally(() => setAttachBusy(false))
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => {
+      const data = typeof reader.result === 'string' ? reader.result : ''
+      if (!/^data:[\w.+-]+\/[\w.+-]+(;[\w=.-]+)*,/i.test(data)) {
+        setAttachError('Could not read that file.')
+        return
+      }
+      const id = uid()
+      const base: TaskAttachment = { id, name, type, data: '', size: file.size }
+      const save = (stored: TaskAttachment) => {
+        update({ attachments: [...task.attachments, stored] })
+        setAttachError(null)
+      }
+      if (data.length > INLINE_ATTACHMENT_LIMIT) {
+        // Big files stay on this device; the task JSON keeps only the name and size.
+        putAttachment(id, data)
+          .then(() => save(base))
+          .catch((e: unknown) => setAttachError(e instanceof Error ? e.message : 'Could not save that file on this device.'))
+      } else {
+        save({ ...base, data })
+      }
+    }
+    reader.onerror = () => setAttachError('Could not read that file.')
+    reader.readAsDataURL(file)
+  }
+
+  const addLink = () => {
+    const raw = linkDraft.trim()
+    if (!raw) return
+    const url = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`
+    update({ links: [...task.links, url] })
+    setLinkDraft('')
+  }
+
   return (
     <>
       <header className="flex items-center justify-between px-5 pt-4 pb-2">
         <span className="text-[13px] font-semibold text-muted">{task.done ? 'Completed' : 'Task'}</span>
-        <IconButton label="Close" onClick={onClose}>
-          <X size={18} />
-        </IconButton>
+        <div className="flex items-center gap-1">
+          <IconButton label="AI tools" onClick={() => document.getElementById('task-ai')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}>
+            <Sparkles size={17} />
+          </IconButton>
+          <IconButton ref={menuRef} label="More actions" active={menuOpen} aria-expanded={menuOpen} onClick={() => setMenuOpen((o) => !o)}>
+            <MoreHorizontal size={18} />
+          </IconButton>
+          <Popover open={menuOpen} onClose={() => setMenuOpen(false)} anchorRef={menuRef} align="end" width={240} label="Task actions">
+            <MenuItem
+              icon={Copy}
+              label="Duplicate"
+              onClick={() => {
+                setMenuOpen(false)
+                onDuplicate(task)
+              }}
+            />
+            <MenuItem
+              icon={Bookmark}
+              label={savedTpl ? 'Template saved' : 'Save as template'}
+              onClick={() => {
+                setMenuOpen(false)
+                onSaveTemplate(task, task.title)
+                setSavedTpl(true)
+                window.setTimeout(() => setSavedTpl(false), 1500)
+              }}
+            />
+            <MenuItem
+              icon={Clock}
+              label="Page history"
+              onClick={() => {
+                setMenuOpen(false)
+                document.getElementById('task-history')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+              }}
+            />
+            <MenuSeparator />
+            <MenuItem
+              icon={task.archived ? RotateCcw : Archive}
+              label={task.archived ? 'Restore from archive' : 'Archive'}
+              onClick={() => {
+                setMenuOpen(false)
+                update({ archived: !task.archived })
+                onClose()
+              }}
+            />
+            <MenuSeparator />
+            {confirming ? (
+              <div className="flex flex-wrap items-center gap-1.5 px-1.5 py-1">
+                <Button size="sm" variant="ghost" onClick={() => setConfirming(false)}>
+                  Cancel
+                </Button>
+                <Button size="sm" variant="destructive" onClick={() => onRemove(task.id)} data-autofocus>
+                  Delete task
+                </Button>
+              </div>
+            ) : (
+              <MenuItem icon={Trash2} danger label="Delete" onClick={() => setConfirming(true)} />
+            )}
+          </Popover>
+          <IconButton label="Close" onClick={onClose}>
+            <X size={18} />
+          </IconButton>
+        </div>
       </header>
 
       <div className="flex-1 overflow-y-auto px-5 pb-6">
@@ -245,6 +424,48 @@ function DrawerBody({ task, lists, tags, onClose, onUpdate, onToggle, onRemove, 
             </Popover>
           </Field>
 
+          <Field label="Blocked by">
+            <FieldButton ref={refs.blocked} onClick={() => toggle('blocked')} expanded={picking === 'blocked'}>
+              <Lock size={15} className={blockers.length ? 'text-rose' : 'text-muted'} aria-hidden />
+              <span className={`max-w-[180px] truncate ${blockers.length ? 'text-ink' : 'text-muted'}`}>
+                {blockers.length ? blockers.map((b) => b.title).join(', ') : 'Nothing'}
+              </span>
+              <ChevronDown size={15} className="text-muted" aria-hidden />
+            </FieldButton>
+            <Popover open={picking === 'blocked'} onClose={() => setPicking(null)} anchorRef={refs.blocked} width={260} label="Blocked by">
+              <ul className="flex max-h-[260px] flex-col overflow-y-auto">
+                {candidates.map((c) => {
+                  const on = task.blockedBy.includes(c.id)
+                  return (
+                    <li key={c.id}>
+                      <MenuItem
+                        leading={
+                          <span
+                            className={`grid size-4 place-items-center rounded-[4px] border ${
+                              on ? 'border-inbox bg-inbox' : 'border-line-strong'
+                            }`}
+                          >
+                            {on && <span className="size-2 rounded-[2px] bg-white" />}
+                          </span>
+                        }
+                        label={c.title}
+                        selected={on}
+                        onClick={() =>
+                          update({ blockedBy: on ? task.blockedBy.filter((x) => x !== c.id) : [...task.blockedBy, c.id] })
+                        }
+                      />
+                    </li>
+                  )
+                })}
+                {candidates.length === 0 && (
+                  <li>
+                    <MenuLabel>No other open tasks.</MenuLabel>
+                  </li>
+                )}
+              </ul>
+            </Popover>
+          </Field>
+
           <div className="flex min-h-[52px] flex-wrap items-center gap-1.5 py-2 pr-2 pl-4">
             <dt className="mr-auto text-[14px] text-muted">Tags</dt>
             <dd className="flex flex-wrap items-center justify-end gap-1.5">
@@ -271,6 +492,218 @@ function DrawerBody({ task, lists, tags, onClose, onUpdate, onToggle, onRemove, 
 
         <Subtasks items={task.subtasks} onChange={(subtasks) => update({ subtasks })} />
 
+        <section id="task-ai" className="mt-5">
+          <h3 className="flex items-center gap-1.5 text-[14px] font-semibold text-ink">
+            <Sparkles size={15} aria-hidden /> AI
+          </h3>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            <Button size="sm" variant="secondary" type="button" loading={aiBusy === 'summary'} disabled={aiBusy !== null} onClick={() => runAi('summary')}>
+              Summarize notes
+            </Button>
+            <Button size="sm" variant="secondary" type="button" loading={aiBusy === 'subtasks'} disabled={aiBusy !== null} onClick={() => runAi('subtasks')}>
+              Suggest subtasks
+            </Button>
+            <Button size="sm" variant="secondary" type="button" loading={aiBusy === 'rewrite'} disabled={aiBusy !== null} onClick={() => runAi('rewrite')}>
+              Rewrite title
+            </Button>
+          </div>
+          {aiError && (
+            <p role="alert" className="mt-2 rounded-[12px] bg-danger/8 px-3 py-2 text-[13px] text-danger-ink">
+              {aiError}
+            </p>
+          )}
+          {aiResult && (
+            <div className="mt-2 rounded-[12px] border border-line bg-field px-3 py-2">
+              <p className="text-[13.5px] whitespace-pre-wrap text-ink">{aiResult}</p>
+              <div className="mt-2 flex gap-1.5">
+                <Button size="sm" variant="primary" type="button" onClick={applyAi}>
+                  {aiKind === 'summary' ? 'Add to notes' : aiKind === 'rewrite' ? 'Use title' : 'Add subtasks'}
+                </Button>
+                <Button size="sm" variant="ghost" type="button" onClick={() => setAiResult('')}>
+                  Discard
+                </Button>
+              </div>
+            </div>
+          )}
+        </section>
+
+        {fields.length > 0 && (
+          <section className="mt-5">
+            <h3 className="text-[14px] font-semibold text-ink">Details</h3>
+            <div className="mt-2 flex flex-col gap-2">
+              {fields.map((f) => {
+                const val = task.custom[f.id]
+                const set = (v: string | number | boolean | null) => {
+                  const custom = { ...task.custom }
+                  if (v === null || v === '') delete custom[f.id]
+                  else custom[f.id] = v
+                  update({ custom })
+                }
+                const cls =
+                  'min-w-0 flex-1 rounded-[10px] border border-line bg-field px-3 py-2 text-[13.5px] text-ink outline-none focus-visible:shadow-[0_0_0_2px_rgb(31_124_246/0.35)]'
+                return (
+                  <label key={f.id} className="flex items-center gap-2">
+                    <span className="w-[110px] shrink-0 truncate text-[13px] font-medium text-ink-2">{f.name}</span>
+                    {f.type === 'checkbox' ? (
+                      <input type="checkbox" checked={val === true} onChange={(e) => set(e.target.checked)} className="size-4 accent-[var(--accent)]" />
+                    ) : f.type === 'date' ? (
+                      <input type="date" value={typeof val === 'string' ? val : ''} onChange={(e) => set(e.target.value || null)} className={cls} />
+                    ) : f.type === 'number' ? (
+                      <input
+                        type="number"
+                        value={typeof val === 'number' ? String(val) : ''}
+                        onChange={(e) => {
+                          const n = e.target.value === '' ? null : Number(e.target.value)
+                          set(n === null || !Number.isFinite(n) ? null : n)
+                        }}
+                        className={cls}
+                      />
+                    ) : (
+                      <input type="text" value={typeof val === 'string' ? val : ''} maxLength={500} onChange={(e) => set(e.target.value)} className={cls} />
+                    )}
+                  </label>
+                )
+              })}
+            </div>
+          </section>
+        )}
+
+        <section className="mt-5">
+          <h3 className="text-[14px] font-semibold text-ink">Links</h3>
+          {task.links.length > 0 && (
+            <ul className="mt-2 flex flex-col gap-1.5">
+              {task.links.map((url) => (
+                <li key={url} className="flex items-center gap-2 rounded-[12px] border border-line px-3 py-2">
+                  <Link2 size={15} className="shrink-0 text-muted" aria-hidden />
+                  <a href={url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-inbox-ink hover:underline">
+                    {url}
+                  </a>
+                  <IconButton label={`Remove link ${url}`} size="sm" onClick={() => update({ links: task.links.filter((x) => x !== url) })}>
+                    <X size={14} />
+                  </IconButton>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="mt-2 flex gap-2">
+            <input
+              value={linkDraft}
+              onChange={(e) => setLinkDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  addLink()
+                }
+              }}
+              placeholder="Add a link"
+              aria-label="Add a link"
+              className="min-w-0 flex-1 rounded-[10px] border border-line bg-field px-3 py-2 text-[13.5px] text-ink outline-none focus-visible:shadow-[0_0_0_2px_rgb(31_124_246/0.35)]"
+            />
+            <Button size="sm" variant="secondary" type="button" onClick={addLink}>
+              Add
+            </Button>
+          </div>
+        </section>
+
+        <section className="mt-5">
+          <h3 className="text-[14px] font-semibold text-ink">Attachments</h3>
+          {task.attachments.length > 0 && (
+            <ul className="mt-2 flex flex-col gap-1.5">
+              {task.attachments.map((a) => (
+                <AttachmentRow
+                  key={a.id}
+                  attachment={a}
+                  onRemove={() => {
+                    if (a.remote) void deleteRemoteAttachment(a.id)
+                    else void deleteAttachment(a.id)
+                    update({ attachments: task.attachments.filter((x) => x.id !== a.id) })
+                  }}
+                />
+              ))}
+            </ul>
+          )}
+          <div className="mt-2">
+            <input
+              ref={attachRef}
+              type="file"
+              className="sr-only"
+              tabIndex={-1}
+              aria-label="Attach a file"
+              onChange={(e) => {
+                addAttachment(e.target.files?.[0])
+                e.currentTarget.value = ''
+              }}
+            />
+            <Button size="sm" variant="secondary" type="button" disabled={attachBusy} onClick={() => attachRef.current?.click()}>
+              <Paperclip size={15} /> {attachBusy ? 'Uploading…' : 'Add file'}
+            </Button>
+            <span className="ml-2 text-[12px] text-muted">
+              Any file type, up to 30 MB each, 5 files.{' '}
+              {getToken()
+                ? spaceId
+                  ? 'Files upload to the team space for all members.'
+                  : 'Files upload to your account and sync to your devices.'
+                : 'Sign in to share files with your devices and team members.'}
+            </span>
+          </div>
+          {attachError && (
+            <p role="alert" className="mt-1.5 text-[13px] text-danger-ink">
+              {attachError}
+            </p>
+          )}
+        </section>
+
+        <section className="mt-5">
+          <h3 className="text-[14px] font-semibold text-ink">Comments</h3>
+          {task.comments.length > 0 && (
+            <ul className="mt-2 flex flex-col gap-1.5">
+              {task.comments.map((c) => (
+                <li key={c.id} className="rounded-[12px] border border-line px-3 py-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="min-w-0 flex-1 text-[13.5px] whitespace-pre-wrap text-ink">{c.text}</p>
+                    <IconButton label="Delete comment" size="sm" onClick={() => update({ comments: task.comments.filter((x) => x.id !== c.id) })}>
+                      <X size={14} />
+                    </IconButton>
+                  </div>
+                  <span className="mt-1 block text-[11.5px] text-muted">{created.format(c.at)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="mt-2 flex gap-2">
+            <input
+              value={commentDraft}
+              onChange={(e) => setCommentDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  addComment()
+                }
+              }}
+              placeholder="Add a comment"
+              aria-label="Add a comment"
+              className="min-w-0 flex-1 rounded-[10px] border border-line bg-field px-3 py-2 text-[13.5px] text-ink outline-none focus-visible:shadow-[0_0_0_2px_rgb(31_124_246/0.35)]"
+            />
+            <Button size="sm" variant="secondary" type="button" onClick={addComment}>
+              Add
+            </Button>
+          </div>
+        </section>
+
+        {task.activity.length > 0 && (
+          <section id="task-history" className="mt-5">
+            <h3 className="text-[14px] font-semibold text-ink">History</h3>
+            <ul className="mt-2 flex flex-col gap-1">
+              {[...task.activity].reverse().map((a) => (
+                <li key={a.id} className="flex items-baseline justify-between gap-3 text-[12.5px]">
+                  <span className="min-w-0 truncate text-ink-2">{a.text}</span>
+                  <span className="shrink-0 text-muted">{created.format(a.at)}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
         <label className="mt-5 block">
           <span className="sr-only">Notes</span>
           <TextArea value={task.notes} onChange={(e) => update({ notes: e.target.value })} placeholder={COPY.notesPlaceholder} rows={7} />
@@ -278,23 +711,69 @@ function DrawerBody({ task, lists, tags, onClose, onUpdate, onToggle, onRemove, 
       </div>
 
       <footer className="flex items-center justify-between gap-2 border-t border-line px-5 py-3">
-        <span className="text-[12.5px] text-muted">Created {created.format(task.createdAt)}</span>
-        {confirming ? (
-          <div className="flex items-center gap-1.5">
-            <Button size="sm" variant="ghost" onClick={() => setConfirming(false)}>
-              Cancel
-            </Button>
-            <Button size="sm" variant="destructive" onClick={() => onRemove(task.id)} data-autofocus>
-              Delete task
-            </Button>
-          </div>
-        ) : (
-          <Button size="sm" variant="danger" onClick={() => setConfirming(true)}>
-            <Trash2 size={15} /> Delete
-          </Button>
-        )}
+        <span className="truncate text-[12.5px] text-muted">Created {created.format(task.createdAt)}</span>
       </footer>
     </>
+  )
+}
+
+function AttachmentRow({ attachment: a, onRemove }: { attachment: TaskAttachment; onRemove: () => void }) {
+  const [data, setData] = useState<string | null>(a.data || null)
+  const [missing, setMissing] = useState(false)
+
+  useEffect(() => {
+    if (a.data) {
+      setData(a.data)
+      return
+    }
+    let alive = true
+    let objectUrl: string | null = null
+    const load = a.remote ? fetchAttachmentUrl(a.id) : getAttachment(a.id)
+    void load.then((found) => {
+      if (!alive) {
+        if (found && a.remote) URL.revokeObjectURL(found)
+        return
+      }
+      if (found) {
+        if (a.remote) objectUrl = found
+        setData(found)
+      } else setMissing(true)
+    })
+    return () => {
+      alive = false
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [a.id, a.data, a.remote])
+
+  return (
+    <li className="flex items-center gap-2 rounded-[12px] border border-line px-3 py-2">
+      {data && a.type.startsWith('image/') ? (
+        <img src={data} alt={a.name} className="size-9 shrink-0 rounded-[6px] object-cover" />
+      ) : (
+        <Paperclip size={15} className="shrink-0 text-muted" aria-hidden />
+      )}
+      <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-ink">
+        {a.name}
+        {missing && (
+          <span className="ml-1.5 text-[11.5px] font-normal text-muted">
+            {a.remote ? 'could not load' : 'not on this device'}
+          </span>
+        )}
+      </span>
+      {data && (
+        <a
+          href={data}
+          download={a.name}
+          aria-label={`Download ${a.name}`}
+          className="grid size-7 place-items-center rounded-full text-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-inbox"
+        >
+          <Download size={15} />
+        </a>
+      )}
+      <IconButton label={`Remove file ${a.name}`} size="sm" onClick={onRemove}>
+        <X size={14} />
+      </IconButton>
+    </li>
   )
 }
 

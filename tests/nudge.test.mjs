@@ -53,6 +53,45 @@ function makeD1Mock() {
   }
 }
 
+test('search matches notes, comments, links and subtasks', async () => {
+  const { searchTasks } = await loadTsModule('src/lib/search.ts')
+  const mk = (id, title, extra = {}) => ({
+    id,
+    title,
+    notes: '',
+    done: false,
+    starred: false,
+    due: null,
+    listId: null,
+    priority: 0,
+    tags: [],
+    subtasks: [],
+    repeat: null,
+    remindAt: null,
+    order: 1,
+    nextId: null,
+    blockedBy: [],
+    links: [],
+    comments: [],
+    archived: false,
+    createdAt: 1,
+    completedAt: null,
+    ...extra,
+  })
+  const tasks = [
+    mk('n', 'Note task', { notes: 'buy mangoes' }),
+    mk('c', 'Comment task', { comments: [{ id: 'x', text: 'ask about invoice', at: 1 }] }),
+    mk('l', 'Link task', { links: ['https://example.com/spec-doc'] }),
+    mk('s', 'Sub task', { subtasks: [{ id: 'y', title: 'call dentist', done: false }] }),
+    mk('t', 'Other task'),
+  ]
+  assert.deepEqual(searchTasks(tasks, 'mango').map((t) => t.id), ['n'])
+  assert.deepEqual(searchTasks(tasks, 'invoice').map((t) => t.id), ['c'])
+  assert.deepEqual(searchTasks(tasks, 'spec-doc').map((t) => t.id), ['l'])
+  assert.deepEqual(searchTasks(tasks, 'dentist').map((t) => t.id), ['s'])
+  assert.deepEqual(searchTasks(tasks, 'nothing').map((t) => t.id), [])
+})
+
 test('parseQuickAdd extracts tags, priority, dates, and reminder times', async () => {
   const { parseQuickAdd } = await loadTsModule('src/lib/quickAdd.ts')
   const now = new Date(2026, 11, 14, 8, 0, 0) // Mon Dec 14 2026 08:00
@@ -95,6 +134,160 @@ test('background and import validation reject SVG data URLs', async () => {
   )
   assert.equal(imported.photo, null)
   assert.equal(imported.state.tasks.length, 1)
+})
+
+test('dependencies and templates validate and round-trip', async () => {
+  const { normalizeState, isBlocked, templateFromTask, taskFromTemplate } = await loadTsModule('src/app/store.ts')
+  const state = normalizeState({
+    tasks: [
+      { id: 'a', title: 'Blocked task', blockedBy: ['b', 'gone', 'a'] },
+      { id: 'b', title: 'Blocker task' },
+    ],
+    lists: [],
+    tags: [{ id: 'tag1', name: 'urgent', tone: 'rose' }],
+    templates: [
+      { id: 'tp1', name: 'Weekly', title: 'Plan week', priority: 2, tags: ['tag1', 'gone'], subtasks: [{ title: 'Check mail', done: true }] },
+      { id: 'tp2', name: 'Bad', title: '   ' },
+    ],
+  })
+  assert.equal(state.tasks.length, 2)
+  assert.deepEqual(state.tasks.find((t) => t.id === 'a').blockedBy, ['b'])
+  assert.deepEqual(state.templates.map((t) => t.id), ['tp1'])
+  assert.deepEqual(state.templates[0].tags, ['tag1'])
+  assert.equal(state.templates[0].subtasks[0].title, 'Check mail')
+  assert.equal(state.templates[0].subtasks[0].done, false)
+
+  const tasks = state.tasks
+  const blockedTask = tasks.find((t) => t.id === 'a')
+  assert.equal(isBlocked(blockedTask, tasks), true)
+  tasks[1].done = true
+  assert.equal(isBlocked(blockedTask, tasks), false)
+
+  const tpl = templateFromTask(tasks[0], 'My template')
+  assert.equal(tpl.name, 'My template')
+  assert.equal(tpl.title, 'Blocked task')
+  assert.equal(tpl.subtasks.every((s) => s.done === false), true)
+  const patch = taskFromTemplate(state.templates[0], { due: '2026-12-24' })
+  assert.equal(patch.title, 'Plan week')
+  assert.equal(patch.priority, 2)
+  assert.equal(patch.due, '2026-12-24')
+})
+
+test('comments and links validate', async () => {
+  const { normalizeState } = await loadTsModule('src/app/store.ts')
+  const state = normalizeState({
+    tasks: [
+      {
+        id: 'c1',
+        title: 'Task with extras',
+        links: ['https://example.com', 'javascript:alert(1)', 'http://a.test/x', 'https://example.com'],
+        comments: [{ id: 'm1', text: '  hello  ', at: 123 }, { text: '   ' }, { text: 'second' }],
+      },
+    ],
+    lists: [],
+  })
+  const task = state.tasks[0]
+  assert.deepEqual(task.links, ['https://example.com', 'http://a.test/x'])
+  assert.equal(task.comments.length, 2)
+  assert.equal(task.comments[0].id, 'm1')
+  assert.equal(task.comments[0].text, 'hello')
+  assert.equal(task.comments[0].at, 123)
+  assert.equal(task.comments[1].text, 'second')
+})
+
+test('duplicate task and pinned list helpers', async () => {
+  const { normalizeState, duplicateTask, pinFirst } = await loadTsModule('src/app/store.ts')
+  const state = normalizeState({
+    tasks: [
+      {
+        id: 't1',
+        title: 'Original',
+        notes: 'n',
+        priority: 2,
+        subtasks: [{ id: 's1', title: 'Sub', done: true }],
+        links: ['https://example.com'],
+        comments: [{ text: 'hi' }],
+        archived: true,
+      },
+    ],
+    lists: [
+      { id: 'l1', name: 'A' },
+      { id: 'l2', name: 'B', pinned: true },
+    ],
+  })
+  const copy = duplicateTask(state.tasks[0])
+  assert.equal(copy.title, 'Original')
+  assert.equal(copy.archived, false)
+  assert.equal(copy.subtasks[0].done, false)
+  assert.notEqual(copy.subtasks[0].id, 's1')
+  assert.deepEqual(copy.links, ['https://example.com'])
+  assert.equal(copy.comments, undefined)
+  const lists = state.lists
+  assert.equal(lists.find((l) => l.id === 'l1').pinned, false)
+  assert.equal(lists.find((l) => l.id === 'l2').pinned, true)
+  assert.deepEqual(pinFirst(lists).map((l) => l.id), ['l2', 'l1'])
+})
+
+test('task stats and sort helpers', async () => {
+  const { sortTasks, taskStats } = await loadTsModule('src/app/store.ts')
+  const now = Date.now()
+  const mk = (id, title, extra = {}) => ({
+    id,
+    title,
+    notes: '',
+    done: false,
+    starred: false,
+    due: null,
+    listId: null,
+    priority: 0,
+    tags: [],
+    subtasks: [],
+    repeat: null,
+    remindAt: null,
+    order: 1,
+    nextId: null,
+    blockedBy: [],
+    links: [],
+    comments: [],
+    archived: false,
+    createdAt: 1,
+    completedAt: null,
+    ...extra,
+  })
+  const tasks = [
+    mk('a', 'Bravo', { priority: 1 }),
+    mk('b', 'Alpha', { priority: 3 }),
+    mk('c', 'Charlie', { done: true, completedAt: now }),
+    mk('d', 'Delta', { due: '2000-01-01' }),
+    mk('e', 'Echo', { archived: true }),
+  ]
+  const s = taskStats(tasks)
+  assert.equal(s.open, 3)
+  assert.equal(s.done, 1)
+  assert.equal(s.overdue, 1)
+  assert.equal(s.doneWeek, 1)
+  assert.deepEqual(sortTasks(tasks.slice(0, 2), 'priority').map((t) => t.id), ['b', 'a'])
+  assert.deepEqual(sortTasks(tasks.slice(0, 2), 'title').map((t) => t.id), ['b', 'a'])
+})
+
+test('archived tasks are hidden from normal views and shown in Archive', async () => {
+  const { inView, normalizeState } = await loadTsModule('src/app/store.ts')
+  const state = normalizeState({
+    tasks: [
+      { id: 'a', title: 'Old task', archived: true, due: '2026-12-24' },
+      { id: 'b', title: 'New task' },
+    ],
+    lists: [],
+  })
+  const old = state.tasks.find((t) => t.id === 'a')
+  const fresh = state.tasks.find((t) => t.id === 'b')
+  assert.equal(old.archived, true)
+  assert.equal(fresh.archived, false)
+  assert.equal(inView(old, { kind: 'smart', id: 'archived' }), true)
+  assert.equal(inView(old, { kind: 'smart', id: 'inbox' }), false)
+  assert.equal(inView(old, { kind: 'smart', id: 'today' }), false)
+  assert.equal(inView(fresh, { kind: 'smart', id: 'archived' }), false)
+  assert.equal(inView(fresh, { kind: 'smart', id: 'inbox' }), true)
 })
 
 test('store normalizeState and nextDue validate and advance repeating tasks', async () => {
@@ -505,4 +698,680 @@ test('Upcoming and date filters handle Tomorrow, Next 7 Days from today, and Lat
   assert.equal(matchesDateFilter(tomorrow, 'later'), true)
   assert.equal(matchesDateFilter(day20, 'later'), true)
   assert.equal(matchesDateFilter(yesterday, 'later'), false)
+})
+
+test('layout preference validates and defaults to list', async () => {
+  const { normalizeState, DEFAULT_PREFS } = await loadTsModule('src/app/store.ts')
+  assert.equal(DEFAULT_PREFS.layout, 'list')
+  const base = { tasks: [], lists: [] }
+  assert.equal(normalizeState({ ...base, prefs: { layout: 'board' } }).prefs.layout, 'board')
+  assert.equal(normalizeState({ ...base, prefs: { layout: 'calendar' } }).prefs.layout, 'calendar')
+  assert.equal(normalizeState({ ...base, prefs: { layout: 'grid' } }).prefs.layout, 'list')
+  assert.equal(normalizeState(base).prefs.layout, 'list')
+})
+
+test('attachments and saved filters validate and round-trip', async () => {
+  const { normalizeState } = await loadTsModule('src/app/store.ts')
+  const png = 'data:image/png;base64,AAAA'
+  const state = normalizeState({
+    tasks: [
+      {
+        id: 'a1',
+        title: 'With files',
+        attachments: [
+          { id: 'f1', name: 'photo.png', type: 'image/png', data: png, size: 3 },
+          { id: 'f2', name: 'bad.svg', type: 'image/svg+xml', data: 'javascript:alert(1)', size: 1 },
+          { id: 'f3', name: 'plain.txt', type: 'text/plain', data: 'data:text/plain;base64,aGk=', size: 2 },
+        ],
+      },
+    ],
+    lists: [],
+    tags: [{ id: 'g1', name: 'work', tone: 'teal' }],
+    savedFilters: [
+      { id: 's1', name: 'Work today', date: 'today', tags: ['g1', 'missing'], query: 'report' },
+      { id: 's2', name: 'Broken', date: 'never', tags: [], query: '' },
+      { id: 's3', name: '', date: 'today', tags: [], query: '' },
+    ],
+  })
+  const a = state.tasks[0]
+  assert.equal(a.attachments.length, 2)
+  assert.deepEqual(a.attachments.map((x) => x.id), ['f1', 'f3'])
+  assert.equal(a.attachments[0].data, png)
+  assert.equal(state.savedFilters.length, 1)
+  assert.deepEqual(state.savedFilters[0], { id: 's1', name: 'Work today', date: 'today', tags: ['g1'], query: 'report' })
+  const empty = normalizeState({ tasks: [], lists: [] })
+  assert.equal(empty.tasks.length, 0)
+  assert.equal(empty.savedFilters, undefined)
+
+  const { syncKey, mergeStates } = await loadTsModule('src/lib/sync.ts')
+  assert.ok(syncKey(state).includes('Work today'))
+  const local = { ...state, savedFilters: [...state.savedFilters, { id: 's4', name: 'Mine', date: null, tags: [], query: 'x' }] }
+  const merged = mergeStates(state, local, state)
+  assert.equal(merged.savedFilters.length, 2)
+})
+
+test('custom fields validate task values and duplicate keeps them', async () => {
+  const { normalizeState, duplicateTask } = await loadTsModule('src/app/store.ts')
+  const state = normalizeState({
+    tasks: [
+      {
+        id: 'c1',
+        title: 'Budget',
+        custom: { f1: 'hello', f2: 42, f3: '2026-12-24', f4: true, f5: 'orphan', f6: 'bad-date', f7: 'not-a-number' },
+      },
+    ],
+    lists: [],
+    fields: [
+      { id: 'f1', name: 'Client', type: 'text' },
+      { id: 'f2', name: 'Cost', type: 'number' },
+      { id: 'f3', name: 'Start', type: 'date' },
+      { id: 'f4', name: 'Paid', type: 'checkbox' },
+      { id: 'f6', name: 'End', type: 'date' },
+      { id: 'f7', name: 'Hours', type: 'number' },
+      { id: 'x', name: 'Bad', type: 'unknown' },
+    ],
+  })
+  assert.equal(state.fields.length, 7)
+  assert.equal(state.fields[6].type, 'text')
+  assert.deepEqual(state.tasks[0].custom, { f1: 'hello', f2: 42, f3: '2026-12-24', f4: true })
+  const copy = duplicateTask(state.tasks[0])
+  assert.deepEqual(copy.custom, state.tasks[0].custom)
+  assert.notEqual(copy.custom, state.tasks[0].custom)
+  assert.equal(normalizeState({ tasks: [], lists: [] }).fields, undefined)
+})
+
+test('automation rules validate and apply on create and complete', async () => {
+  const { normalizeState, applyRules, newTask } = await loadTsModule('src/app/store.ts')
+  const state = normalizeState({
+    tasks: [],
+    lists: [{ id: 'l1', name: 'Work' }],
+    tags: [{ id: 'g1', name: 'urgent' }],
+    rules: [
+      { id: 'r1', trigger: 'complete', action: 'archive', value: '' },
+      { id: 'r2', trigger: 'complete', action: 'star', value: '' },
+      { id: 'r3', trigger: 'create', action: 'addTag', value: 'g1' },
+      { id: 'r4', trigger: 'create', action: 'moveList', value: 'l1' },
+      { id: 'r5', trigger: 'create', action: 'addTag', value: 'missing' },
+      { id: 'r6', trigger: 'weird', action: 'star', value: '' },
+    ],
+  })
+  assert.equal(state.rules.length, 4)
+  const task = newTask('Auto', { tags: [], archived: false, starred: false })
+  const created = applyRules(state.rules, task, 'create', state)
+  assert.deepEqual(created.tags, ['g1'])
+  assert.equal(created.listId, 'l1')
+  const done = applyRules(state.rules, { ...created, done: true }, 'complete', state)
+  assert.equal(done.archived, true)
+  assert.equal(done.starred, true)
+  assert.equal(normalizeState({ tasks: [], lists: [] }).rules, undefined)
+})
+
+test('task history validates and weekly chart counts completions', async () => {
+  const { normalizeState, completionByDay } = await loadTsModule('src/app/store.ts')
+  const now = Date.now()
+  const state = normalizeState({
+    tasks: [
+      {
+        id: 'h1',
+        title: 'History task',
+        done: true,
+        completedAt: now,
+        activity: [
+          { id: 'a1', text: 'Created', at: now - 1000 },
+          { id: 'a2', text: 'Completed', at: now },
+          { id: 'a3', text: '', at: now },
+        ],
+      },
+      { id: 'h2', title: 'Old done', done: true, completedAt: 1000 },
+    ],
+    lists: [],
+  })
+  assert.deepEqual(state.tasks[0].activity.map((a) => a.text), ['Created', 'Completed'])
+  const week = completionByDay(state.tasks, 7)
+  assert.equal(week.length, 7)
+  assert.equal(week[6].count, 1)
+  assert.equal(week.reduce((n, d) => n + d.count, 0), 1)
+  assert.equal(normalizeState({ tasks: [], lists: [] }).tasks.length, 0)
+})
+
+test('AI endpoint needs sign-in, uses AI_API_KEY and proxies chat completions', async () => {
+  const workerMod = await import(pathToFileURL(path.join(ROOT, 'dist/tasks/index.js')).href)
+  const worker = workerMod.default
+  const { sqlite, db } = makeD1Mock()
+  const envBase = { DB: db, ASSETS: { fetch: () => new Response('not found', { status: 404 }) } }
+  const req = (p, init, env = envBase) => worker.fetch(new Request(`https://tasky-ovgbgk.freebuff.site${p}`, init), env, { waitUntil() {} })
+
+  // No schema yet: route creates tables, then rejects the missing token.
+  const unauth = await req('/api/ai', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode: 'summary', title: 'T', notes: 'N' }) })
+  assert.equal(unauth.status, 401)
+
+  // Seed a user and session (token is stored hashed).
+  const token = 'a'.repeat(64)
+  const now = Date.now()
+  sqlite.prepare('INSERT INTO users (id, provider, provider_id, name, username, photo, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run('u1', 'google', 'g1', 'Tester', null, null, now)
+  sqlite.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)').run(crypto.createHash('sha256').update(token).digest('hex'), 'u1', now)
+  const auth = { 'content-type': 'application/json', authorization: `Bearer ${token}` }
+
+  const noKey = await req('/api/ai', { method: 'POST', headers: auth, body: JSON.stringify({ mode: 'summary', title: 'T', notes: 'N' }) })
+  assert.equal(noKey.status, 503)
+  assert.equal((await req('/api/config')).json ? (await (await req('/api/config')).json()).ai : undefined, false)
+
+  const badMode = await req('/api/ai', { method: 'POST', headers: auth, body: JSON.stringify({ mode: 'free', title: 'T', notes: 'N' }) }, { ...envBase, AI_API_KEY: 'sk-test' })
+  assert.equal(badMode.status, 400)
+
+  const origFetch = globalThis.fetch
+  let seen = null
+  globalThis.fetch = async (url, init) => {
+    seen = { url: String(url), init }
+    return new Response(JSON.stringify({ choices: [{ message: { content: '  Short summary.  ' } }] }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  try {
+    const env = { ...envBase, AI_API_KEY: 'sk-test', AI_MODEL: 'test-model' }
+    assert.equal((await (await req('/api/config', {}, env)).json()).ai, true)
+    const ok = await req('/api/ai', { method: 'POST', headers: auth, body: JSON.stringify({ mode: 'subtasks', title: 'Plan trip', notes: 'Book hotel' }) }, env)
+    assert.equal(ok.status, 200)
+    assert.deepEqual(await ok.json(), { text: 'Short summary.' })
+    assert.equal(seen.url, 'https://api.openai.com/v1/chat/completions')
+    assert.equal(seen.init.headers.authorization, 'Bearer sk-test')
+    assert.equal(JSON.parse(seen.init.body).model, 'test-model')
+    assert.ok(JSON.parse(seen.init.body).messages[0].content.includes('subtask'))
+
+    const noNotes = await req('/api/ai', { method: 'POST', headers: auth, body: JSON.stringify({ mode: 'summary', title: ' ', notes: '' }) }, env)
+    assert.equal(noNotes.status, 400)
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
+
+test('app lock pin hash and audit log validate and round-trip', async () => {
+  const { normalizeState, hashPin } = await loadTsModule('src/app/store.ts')
+  const h = await hashPin('1234')
+  assert.match(h, /^[0-9a-f]{64}$/)
+  assert.equal(await hashPin('1234'), h)
+  assert.notEqual(await hashPin('4321'), h)
+
+  const state = normalizeState({
+    tasks: [],
+    lists: [],
+    security: { pinHash: h },
+    audit: [
+      { id: 'e1', text: 'Added task “A”', at: 1000 },
+      { id: 'e2', text: ' ', at: 1001 },
+      { id: 'e3', text: 'Completed “A”', at: 1002 },
+    ],
+  })
+  assert.equal(state.security.pinHash, h)
+  assert.deepEqual(state.audit.map((e) => e.id), ['e1', 'e3'])
+  const bad = normalizeState({ tasks: [], lists: [], security: { pinHash: 'abc' } })
+  assert.equal(bad.security, undefined)
+  const plain = normalizeState({ tasks: [], lists: [] })
+  assert.equal(plain.security, undefined)
+  assert.equal(plain.audit, undefined)
+})
+
+test('CSV export writes header, escapes cells and guards formulas', async () => {
+  const { normalizeState } = await loadTsModule('src/app/store.ts')
+  const { exportCsv, CSV_COLUMNS } = await loadTsModule('src/lib/io.ts')
+  const state = normalizeState({
+    tasks: [
+      {
+        id: 't1',
+        title: '=SUM(A1), "quoted"',
+        notes: 'line1\nline2',
+        done: true,
+        due: '2026-12-24',
+        listId: 'l1',
+        tags: ['g1'],
+        priority: 3,
+        starred: true,
+        subtasks: [{ id: 's1', title: 'step one', done: true }],
+        completedAt: 1000,
+      },
+      { id: 't2', title: 'Plain' },
+    ],
+    lists: [{ id: 'l1', name: 'Work' }],
+    tags: [{ id: 'g1', name: 'urgent' }],
+  })
+  const csv = exportCsv(state)
+  const lines = csv.split('\r\n')
+  assert.equal(lines[0], CSV_COLUMNS.join(','))
+  assert.equal(lines.length, 3)
+  assert.ok(lines[1].includes(`"'=SUM(A1), ""quoted"""`))
+  assert.ok(lines[1].includes('line1\nline2'))
+  assert.ok(lines[1].includes('"Work"'))
+  assert.ok(lines[1].includes('"#urgent"'))
+  assert.ok(lines[1].includes('"[x] step one"'))
+  assert.ok(lines[2].startsWith('"Plain",""'))
+  assert.ok(lines[2].includes('"Inbox"'))
+})
+
+test('sessions can be listed and revoked, and account deletion removes cloud data', async () => {
+  const workerMod = await import(pathToFileURL(path.join(ROOT, 'dist/tasks/index.js')).href)
+  const worker = workerMod.default
+  const { sqlite, db } = makeD1Mock()
+  const env = { DB: db, ASSETS: { fetch: () => new Response('not found', { status: 404 }) } }
+  const req = (p, init) => worker.fetch(new Request(`https://tasky-ovgbgk.freebuff.site${p}`, init), env, { waitUntil() {} })
+
+  await req('/api/me')
+  const now = Date.now()
+  const tokenA = 'a'.repeat(64)
+  const tokenB = 'b'.repeat(64)
+  const hash = (t) => crypto.createHash('sha256').update(t).digest('hex')
+  sqlite.prepare('INSERT INTO users (id, provider, provider_id, name, username, photo, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run('u1', 'google', 'g1', 'Tester', null, null, now)
+  sqlite.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)').run(hash(tokenA), 'u1', now - 1000)
+  sqlite.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)').run(hash(tokenB), 'u1', now)
+  sqlite.prepare('INSERT INTO sync_data (user_id, json, updated_at, revision) VALUES (?, ?, ?, ?)').run('u1', '{"tasks":[],"lists":[]}', now, 1)
+  const authA = { authorization: `Bearer ${tokenA}` }
+
+  assert.equal((await req('/api/sessions')).status, 401)
+  const list = await (await req('/api/sessions', { headers: authA })).json()
+  assert.equal(list.sessions.length, 2)
+  assert.equal(list.sessions[1].current, true)
+  assert.equal(list.sessions[0].current, false)
+
+  const revoked = await (await req('/api/sessions/revoke-others', { method: 'POST', headers: authA })).json()
+  assert.equal(revoked.removed, 1)
+  assert.equal((await req('/api/me', { headers: { authorization: `Bearer ${tokenB}` } })).ok, true)
+  assert.equal((await (await req('/api/me', { headers: { authorization: `Bearer ${tokenB}` } })).json()).user, null)
+
+  assert.equal((await req('/api/account', { method: 'DELETE' })).status, 401)
+  assert.equal((await req('/api/account', { method: 'DELETE', headers: authA })).status, 200)
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM users').get().n, 0)
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM sessions').get().n, 0)
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM sync_data').get().n, 0)
+  assert.equal((await (await req('/api/me', { headers: authA })).json()).user, null)
+})
+
+test('team spaces: create, invite, roles, view-only, leave and delete', async () => {
+  const workerMod = await import(pathToFileURL(path.join(ROOT, 'dist/tasks/index.js')).href)
+  const worker = workerMod.default
+  const { sqlite, db } = makeD1Mock()
+  const env = { DB: db, ASSETS: { fetch: () => new Response('not found', { status: 404 }) } }
+  const req = (p, init) => worker.fetch(new Request(`https://tasky-ovgbgk.freebuff.site${p}`, init), env, { waitUntil() {} })
+  await req('/api/me')
+  const now = Date.now()
+  const hash = (t) => crypto.createHash('sha256').update(t).digest('hex')
+  const tokenA = 'a'.repeat(64)
+  const tokenB = 'b'.repeat(64)
+  sqlite.prepare('INSERT INTO users (id, provider, provider_id, name, username, photo, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run('u1', 'google', 'g1', 'Owner', null, null, now)
+  sqlite.prepare('INSERT INTO users (id, provider, provider_id, name, username, photo, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run('u2', 'google', 'g2', 'Guest', null, null, now)
+  sqlite.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)').run(hash(tokenA), 'u1', now)
+  sqlite.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)').run(hash(tokenB), 'u2', now)
+  const A = { authorization: `Bearer ${tokenA}`, 'content-type': 'application/json' }
+  const B = { authorization: `Bearer ${tokenB}`, 'content-type': 'application/json' }
+
+  assert.equal((await req('/api/spaces', { method: 'POST', headers: B, body: JSON.stringify({ name: '', json: '{}' }) })).status, 400)
+  const created = await (await req('/api/spaces', { method: 'POST', headers: A, body: JSON.stringify({ name: 'Team', json: '{"tasks":[],"lists":[]}' }) })).json()
+  const id = created.space.id
+  assert.equal(created.space.role, 'owner')
+  assert.equal((await (await req('/api/spaces', { headers: A })).json()).spaces.length, 1)
+  assert.equal((await (await req('/api/spaces', { headers: B })).json()).spaces.length, 0)
+  assert.equal((await req(`/api/spaces/${id}`, { headers: B })).status, 403)
+
+  const inv1 = await (await req(`/api/spaces/${id}/invite`, { method: 'POST', headers: A, body: JSON.stringify({ role: 'viewer' }) })).json()
+  assert.match(inv1.invite.code, /^[0-9a-f]{12}$/)
+  assert.equal((await req('/api/spaces/join', { method: 'POST', headers: B, body: JSON.stringify({ code: 'nope' }) })).status, 404)
+  const joined = await (await req('/api/spaces/join', { method: 'POST', headers: B, body: JSON.stringify({ code: inv1.invite.code }) })).json()
+  assert.equal(joined.space.role, 'viewer')
+  assert.equal((await req(`/api/spaces/${id}`, { headers: B })).status, 200)
+  assert.equal((await req(`/api/spaces/${id}`, { method: 'PUT', headers: B, body: JSON.stringify({ json: '{"tasks":[],"lists":[]}' }) })).status, 403)
+  assert.equal((await req(`/api/spaces/${id}/invite`, { method: 'POST', headers: B, body: JSON.stringify({ role: 'editor' }) })).status, 403)
+  assert.equal((await req(`/api/spaces/${id}/leave`, { method: 'POST', headers: A })).status, 403)
+
+  assert.equal((await req(`/api/spaces/${id}/members/u2`, { method: 'PATCH', headers: A, body: JSON.stringify({ role: 'editor' }) })).status, 200)
+  const saved = await (await req(`/api/spaces/${id}`, { method: 'PUT', headers: B, body: JSON.stringify({ json: '{"tasks":[{"id":"t1","title":"Hi"}],"lists":[]}' }) })).json()
+  assert.equal(saved.revision, 2)
+  const detail = await (await req(`/api/spaces/${id}`, { headers: A })).json()
+  assert.ok(detail.space.json.includes('"Hi"'))
+  assert.equal((await req(`/api/spaces/${id}/members/u1`, { method: 'PATCH', headers: A, body: JSON.stringify({ role: 'viewer' }) })).status, 404)
+  const members = await (await req(`/api/spaces/${id}/members`, { headers: A })).json()
+  assert.equal(members.members.length, 2)
+
+  assert.equal((await req(`/api/spaces/${id}/leave`, { method: 'POST', headers: B })).status, 200)
+  assert.equal((await req(`/api/spaces/${id}`, { headers: B })).status, 403)
+  assert.equal((await req(`/api/spaces/${id}`, { method: 'DELETE', headers: B })).status, 403)
+  assert.equal((await req(`/api/spaces/${id}`, { method: 'DELETE', headers: A })).status, 200)
+  assert.equal((await req(`/api/spaces/${id}`, { headers: A })).status, 403)
+})
+
+test('OIDC single sign-on: start, redirect with PKCE, callback, claim', async () => {
+  const workerMod = await import(pathToFileURL(path.join(ROOT, 'dist/tasks/index.js')).href)
+  const worker = workerMod.default
+  const { db } = makeD1Mock()
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'oidc-kid-1' }
+  const ISSUER = 'https://idp.example'
+  const CLIENT = 'nudge-client'
+  const env = {
+    DB: db,
+    ASSETS: { fetch: () => new Response('not found', { status: 404 }) },
+    OIDC_ISSUER: ISSUER,
+    OIDC_CLIENT_ID: CLIENT,
+    OIDC_CLIENT_SECRET: 'client-secret',
+    OIDC_NAME: 'Acme SSO',
+    OIDC_ALLOWED_EMAIL_DOMAINS: 'corp.example',
+  }
+  const req = (p, init = {}) => worker.fetch(new Request(`https://tasky-ovgbgk.freebuff.site${p}`, init), env, { waitUntil() {} })
+  const origFetch = globalThis.fetch
+  let tokenForm = ''
+  globalThis.fetch = async (url, init) => {
+    const u = String(url)
+    if (u === `${ISSUER}/.well-known/openid-configuration`) {
+      return new Response(
+        JSON.stringify({
+          issuer: ISSUER,
+          authorization_endpoint: `${ISSUER}/authorize`,
+          token_endpoint: `${ISSUER}/token`,
+          jwks_uri: `${ISSUER}/jwks`,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    if (u === `${ISSUER}/jwks`) {
+      return new Response(JSON.stringify({ keys: [jwk] }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    if (u === `${ISSUER}/token`) {
+      tokenForm = String(init.body)
+      const verifier = new URLSearchParams(tokenForm).get('code_verifier')
+      assert.ok(verifier && verifier.length > 20)
+      return new Response(JSON.stringify({ id_token: makeToken }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return origFetch(url, init)
+  }
+  let makeToken = ''
+  try {
+    assert.equal((await (await req('/api/config')).json()).oidcName, 'Acme SSO')
+    const start = await (await req('/api/auth/oidc/start', { method: 'POST' })).json()
+    assert.match(start.state, /^[0-9a-f]{64}$/)
+    const login = await req(`/api/auth/oidc/login?state=${start.state}`, { redirect: 'manual' })
+    assert.equal(login.status, 302)
+    const location = new URL(login.headers.get('location'))
+    assert.equal(location.origin + location.pathname, `${ISSUER}/authorize`)
+    assert.equal(location.searchParams.get('client_id'), CLIENT)
+    assert.equal(location.searchParams.get('code_challenge_method'), 'S256')
+    assert.ok(location.searchParams.get('code_challenge'))
+    const nonce = location.searchParams.get('nonce')
+
+    const b64 = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url')
+    const header = b64({ alg: 'RS256', typ: 'JWT', kid: 'oidc-kid-1' })
+    const payload = b64({
+      iss: ISSUER,
+      aud: CLIENT,
+      sub: 'user-42',
+      name: 'Sam Staff',
+      email: 'sam@corp.example',
+      nonce,
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    })
+    const sig = crypto.sign('RSA-SHA256', Buffer.from(`${header}.${payload}`), privateKey).toString('base64url')
+    makeToken = `${header}.${payload}.${sig}`
+
+    const cb = await req(`/api/auth/oidc/callback?state=${start.state}&code=code-123`)
+    assert.equal(cb.status, 200)
+    assert.ok((await cb.text()).includes('Signed in'))
+    assert.ok(tokenForm.includes('code=code-123'))
+    const claim = await (await req('/api/auth/oidc/claim', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ state: start.state, claimSecret: start.claimSecret }),
+    })).json()
+    assert.equal(claim.status, 'ok')
+    assert.equal(claim.user.provider, 'oidc')
+    assert.equal(claim.user.name, 'Sam Staff')
+    assert.equal(claim.user.username, 'sam@corp.example')
+
+    // Wrong email domain is rejected.
+    const start2 = await (await req('/api/auth/oidc/start', { method: 'POST' })).json()
+    const login2 = await req(`/api/auth/oidc/login?state=${start2.state}`, { redirect: 'manual' })
+    const nonce2 = new URL(login2.headers.get('location')).searchParams.get('nonce')
+    const payload2 = b64({ iss: ISSUER, aud: CLIENT, sub: 'u2', name: 'Out', email: 'out@evil.example', nonce: nonce2, exp: Math.floor(Date.now() / 1000) + 3600 })
+    const sig2 = crypto.sign('RSA-SHA256', Buffer.from(`${header}.${payload2}`), privateKey).toString('base64url')
+    makeToken = `${header}.${payload2}.${sig2}`
+    const cb2 = await req(`/api/auth/oidc/callback?state=${start2.state}&code=code-456`)
+    assert.equal(cb2.status, 400)
+    assert.ok((await cb2.text()).includes('domain'))
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
+
+test('data retention finds old completed tasks and storage summary counts data', async () => {
+  const { normalizeState, staleCompleted, storageSummary } = await loadTsModule('src/app/store.ts')
+  const now = Date.now()
+  const day = 24 * 60 * 60 * 1000
+  const state = normalizeState({
+    tasks: [
+      { id: 'a', title: 'Old done', done: true, completedAt: now - 40 * day },
+      { id: 'b', title: 'New done', done: true, completedAt: now - 2 * day },
+      { id: 'c', title: 'Old open', done: false, due: '2020-01-01' },
+      {
+        id: 'd',
+        title: 'With file',
+        attachments: [{ id: 'f', name: 'a.txt', type: 'text/plain', data: 'data:text/plain;base64,AAAA', size: 3 }],
+      },
+    ],
+    lists: [{ id: 'l1', name: 'Work' }],
+    tags: [{ id: 'g1', name: 'x' }],
+    templates: [{ id: 't1', name: 'T', title: 'T', notes: '', priority: 0, tags: [], subtasks: [] }],
+    prefs: { retentionDays: 30 },
+  })
+  assert.equal(state.prefs.retentionDays, 30)
+  assert.deepEqual(staleCompleted(state.tasks, 30, now).map((t) => t.id), ['a'])
+  assert.deepEqual(staleCompleted(state.tasks, 0, now), [])
+  assert.deepEqual(staleCompleted(state.tasks, 7, now).map((t) => t.id), ['a'])
+  assert.equal(normalizeState({ tasks: [], lists: [], prefs: { retentionDays: 12 } }).prefs.retentionDays, 0)
+  const s = storageSummary(state)
+  assert.equal(s.tasks, 4)
+  assert.equal(s.lists, 1)
+  assert.equal(s.tags, 1)
+  assert.equal(s.templates, 1)
+  assert.ok(s.attachments > 10)
+  assert.ok(s.bytes > 100)
+})
+
+test('team invite links carry the code and parse from the path', async () => {
+  const { inviteLink, inviteCodeFromPath } = await loadTsModule('src/lib/share.ts')
+  const orig = globalThis.location
+  try {
+    assert.equal(inviteLink('abcdef123456'), 'https://tasky-ovgbgk.freebuff.site/join/abcdef123456')
+    globalThis.location = { pathname: '/join/abcdef123456' }
+    assert.equal(inviteCodeFromPath(), 'abcdef123456')
+    globalThis.location = { pathname: '/join/ABCDEF123456/' }
+    assert.equal(inviteCodeFromPath(), 'ABCDEF123456')
+    globalThis.location = { pathname: '/join/bad' }
+    assert.equal(inviteCodeFromPath(), null)
+    globalThis.location = { pathname: '/' }
+    assert.equal(inviteCodeFromPath(), null)
+  } finally {
+    globalThis.location = orig
+  }
+})
+
+test('download links point to versioned installers and app detection works', async () => {
+  const { downloadLinks, isInstalledApp } = await loadTsModule('src/lib/share.ts')
+  const links = downloadLinks('v0.3.6')
+  assert.deepEqual(links.map((l) => l.id), ['windows', 'linux', 'android'])
+  assert.equal(links[0].url, 'https://github.com/Kalabduke/nudge/releases/download/v0.3.6/Nudge-Setup-0.3.6.exe')
+  assert.equal(links[1].url, 'https://github.com/Kalabduke/nudge/releases/download/v0.3.6/Nudge-0.3.6-x86_64.AppImage')
+  assert.equal(links[2].url, 'https://github.com/Kalabduke/nudge/releases/download/v0.3.6/Nudge-0.3.6-android.apk')
+
+  const origWindow = globalThis.window
+  try {
+    globalThis.window = { matchMedia: () => ({ matches: false }) }
+    assert.equal(isInstalledApp(), false)
+    globalThis.window = { matchMedia: () => ({ matches: true }) }
+    assert.equal(isInstalledApp(), true)
+    globalThis.window = { nudgeDesktop: {}, matchMedia: () => ({ matches: false }) }
+    assert.equal(isInstalledApp(), true)
+    globalThis.window = { Capacitor: { isNativePlatform: () => true }, matchMedia: () => ({ matches: false }) }
+    assert.equal(isInstalledApp(), true)
+  } finally {
+    globalThis.window = origWindow
+  }
+})
+
+test('attachments allow 30 MB files and local-only records without inline data', async () => {
+  const { normalizeState, MAX_ATTACHMENT_BYTES } = await loadTsModule('src/app/store.ts')
+  assert.equal(MAX_ATTACHMENT_BYTES, 30 * 1024 * 1024)
+  const state = normalizeState({
+    tasks: [
+      {
+        id: 'a1',
+        title: 'Big file',
+        attachments: [{ id: 'f1', name: 'video.mp4', type: 'video/mp4', data: '', size: 20 * 1024 * 1024 }],
+      },
+    ],
+    lists: [],
+  })
+  assert.equal(state.tasks[0].attachments.length, 1)
+  assert.equal(state.tasks[0].attachments[0].data, '')
+  assert.equal(state.tasks[0].attachments[0].size, 20 * 1024 * 1024)
+})
+
+test('files: upload downloads are owner-only or shared with team space members', async () => {
+  const workerMod = await import(pathToFileURL(path.join(ROOT, 'dist/tasks/index.js')).href)
+  const worker = workerMod.default
+  const { sqlite, db } = makeD1Mock()
+  const env = { DB: db, ASSETS: { fetch: () => new Response('not found', { status: 404 }) } }
+  const req = (p, init) => worker.fetch(new Request(`https://tasky-ovgbgk.freebuff.site${p}`, init), env, { waitUntil() {} })
+  await req('/api/me')
+  const now = Date.now()
+  const hash = (t) => crypto.createHash('sha256').update(t).digest('hex')
+  const tokenA = 'a'.repeat(64)
+  const tokenB = 'b'.repeat(64)
+  const tokenC = 'c'.repeat(64)
+  for (const [id, t] of [['u1', tokenA], ['u2', tokenB], ['u3', tokenC]]) {
+    sqlite.prepare('INSERT INTO users (id, provider, provider_id, name, username, photo, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, 'google', id, id, null, null, now)
+    sqlite.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)').run(hash(t), id, now)
+  }
+  const auth = (t) => ({ authorization: `Bearer ${t}` })
+  const uploadHeaders = (t) => ({ ...auth(t), 'x-file-name': encodeURIComponent('hello world.txt'), 'x-file-type': 'text/plain' })
+
+  assert.equal((await req('/api/files', { method: 'POST', headers: { 'x-file-name': 'x.txt' }, body: 'hi' })).status, 401)
+  const empty = await req('/api/files', { method: 'POST', headers: uploadHeaders(tokenA), body: '' })
+  assert.equal(empty.status, 400)
+
+  const up = await req('/api/files', { method: 'POST', headers: uploadHeaders(tokenA), body: 'hello world' })
+  assert.equal(up.status, 201)
+  const file = (await up.json()).file
+  assert.match(file.id, /^[0-9a-f]{16}$/)
+  assert.equal(file.size, 11)
+  assert.equal(file.name, 'hello world.txt')
+
+  const got = await req(`/api/files/${file.id}`, { headers: auth(tokenA) })
+  assert.equal(got.status, 200)
+  assert.equal(await got.text(), 'hello world')
+  assert.equal(got.headers.get('content-type'), 'text/plain')
+  assert.equal((await req(`/api/files/${file.id}`, { headers: auth(tokenB) })).status, 403)
+  assert.equal((await req(`/api/files/${file.id}`)).status, 401)
+  assert.equal((await req('/api/files/0000000000000000', { headers: auth(tokenA) })).status, 404)
+
+  const space = await (await req('/api/spaces', { method: 'POST', headers: { ...auth(tokenA), 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Team', json: '{"tasks":[],"lists":[]}' }) })).json()
+  const spaceId = space.space.id
+  const invEditor = await (await req(`/api/spaces/${spaceId}/invite`, { method: 'POST', headers: { ...auth(tokenA), 'content-type': 'application/json' }, body: JSON.stringify({ role: 'editor' }) })).json()
+  const invViewer = await (await req(`/api/spaces/${spaceId}/invite`, { method: 'POST', headers: { ...auth(tokenA), 'content-type': 'application/json' }, body: JSON.stringify({ role: 'viewer' }) })).json()
+  await req('/api/spaces/join', { method: 'POST', headers: { ...auth(tokenB), 'content-type': 'application/json' }, body: JSON.stringify({ code: invEditor.invite.code }) })
+  await req('/api/spaces/join', { method: 'POST', headers: { ...auth(tokenC), 'content-type': 'application/json' }, body: JSON.stringify({ code: invViewer.invite.code }) })
+
+  const shared = await req(`/api/files?spaceId=${spaceId}`, { method: 'POST', headers: uploadHeaders(tokenA), body: 'team file' })
+  assert.equal(shared.status, 201)
+  const teamFile = (await shared.json()).file
+  assert.equal(await (await req(`/api/files/${teamFile.id}`, { headers: auth(tokenB) })).text(), 'team file')
+  assert.equal(await (await req(`/api/files/${teamFile.id}`, { headers: auth(tokenC) })).text(), 'team file')
+  assert.equal((await req(`/api/files?spaceId=${spaceId}`, { method: 'POST', headers: uploadHeaders(tokenC), body: 'nope' })).status, 403)
+  assert.equal((await req(`/api/files?spaceId=${spaceId}`, { method: 'POST', headers: uploadHeaders(tokenB), body: 'editor file' })).status, 201)
+
+  assert.equal((await req(`/api/files/${file.id}`, { method: 'DELETE', headers: auth(tokenB) })).status, 403)
+  assert.equal((await req(`/api/files/${file.id}`, { method: 'DELETE', headers: auth(tokenA) })).status, 200)
+  assert.equal((await req(`/api/files/${file.id}`, { headers: auth(tokenA) })).status, 404)
+  assert.equal((await req(`/api/files/${teamFile.id}`, { method: 'DELETE', headers: auth(tokenB) })).status, 200)
+  assert.equal((await req(`/api/files/${teamFile.id}`, { headers: auth(tokenA) })).status, 404)
+  // Deleting a team space removes its files.
+  const spaceFile = await (await req(`/api/files?spaceId=${spaceId}`, { method: 'POST', headers: uploadHeaders(tokenA), body: 'bye' })).json()
+  assert.equal((await req(`/api/spaces/${spaceId}`, { method: 'DELETE', headers: auth(tokenA) })).status, 200)
+  assert.equal((await req(`/api/files/${spaceFile.file.id}`, { headers: auth(tokenA) })).status, 404)
+})
+
+test('files: any file type, gzip storage and byte-identical downloads', async () => {
+  const workerMod = await import(pathToFileURL(path.join(ROOT, 'dist/tasks/index.js')).href)
+  const worker = workerMod.default
+  const { sqlite, db } = makeD1Mock()
+  const env = { DB: db, ASSETS: { fetch: () => new Response('not found', { status: 404 }) } }
+  const req = (p, init) => worker.fetch(new Request(`https://tasky-ovgbgk.freebuff.site${p}`, init), env, { waitUntil() {} })
+  await req('/api/me')
+  const now = Date.now()
+  const hash = (t) => crypto.createHash('sha256').update(t).digest('hex')
+  const token = 'd'.repeat(64)
+  sqlite.prepare('INSERT INTO users (id, provider, provider_id, name, username, photo, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run('u9', 'google', 'g9', 'U', null, null, now)
+  sqlite.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)').run(hash(token), 'u9', now)
+  const auth = { authorization: `Bearer ${token}` }
+
+  const upload = async (name, type, body) => {
+    const res = await req('/api/files', {
+      method: 'POST',
+      headers: { ...auth, 'x-file-name': encodeURIComponent(name), 'x-file-type': type },
+      body,
+    })
+    assert.equal(res.status, 201)
+    return (await res.json()).file
+  }
+
+  // A compressible text file is stored gzipped and comes back the same.
+  const text = 'line of text\n'.repeat(5000)
+  const textFile = await upload('notes.txt', 'text/plain', text)
+  const stored = sqlite.prepare('SELECT encoding, size, chunks FROM files WHERE id = ?').get(textFile.id)
+  assert.equal(stored.encoding, 'gzip')
+  assert.equal(stored.size, text.length)
+  assert.ok(await req(`/api/files/${textFile.id}`, { headers: auth }).then((r) => r.text()) === text)
+
+  // Binary bytes of any type (e.g. audio or an archive) come back unchanged.
+  const binary = new Uint8Array(4096)
+  for (let i = 0; i < binary.length; i++) binary[i] = (i * 131 + 17) % 256
+  const zipFile = await upload('archive.zip', 'application/zip', binary)
+  const got = await req(`/api/files/${zipFile.id}`, { headers: auth })
+  assert.equal(got.status, 200)
+  assert.equal(got.headers.get('content-type'), 'application/zip')
+  assert.ok(got.headers.get('content-disposition').includes('archive.zip'))
+  assert.deepEqual(new Uint8Array(await got.arrayBuffer()), binary)
+
+  // An unknown type is accepted too.
+  const other = await upload('voice note', '', new Uint8Array([1, 2, 3, 4]))
+  assert.equal(other.type, 'application/octet-stream')
+  assert.deepEqual(await req(`/api/files/${other.id}`, { headers: auth }).then((r) => r.arrayBuffer()).then((b) => [...new Uint8Array(b)]), [1, 2, 3, 4])
+})
+
+test('team spaces: uploader role can read and add files, but cannot edit tasks', async () => {
+  const workerMod = await import(pathToFileURL(path.join(ROOT, 'dist/tasks/index.js')).href)
+  const worker = workerMod.default
+  const { sqlite, db } = makeD1Mock()
+  const env = { DB: db, ASSETS: { fetch: () => new Response('not found', { status: 404 }) } }
+  const req = (p, init) => worker.fetch(new Request(`https://tasky-ovgbgk.freebuff.site${p}`, init), env, { waitUntil() {} })
+  await req('/api/me')
+  const now = Date.now()
+  const hash = (t) => crypto.createHash('sha256').update(t).digest('hex')
+  const tokenA = 'e'.repeat(64)
+  const tokenU = 'f'.repeat(64)
+  for (const [id, t] of [['u1', tokenA], ['u2', tokenU]]) {
+    sqlite.prepare('INSERT INTO users (id, provider, provider_id, name, username, photo, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, 'google', id, id, null, null, now)
+    sqlite.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)').run(hash(t), id, now)
+  }
+  const A = { authorization: `Bearer ${tokenA}`, 'content-type': 'application/json' }
+  const U = { authorization: `Bearer ${tokenU}` }
+  const created = await (await req('/api/spaces', { method: 'POST', headers: A, body: JSON.stringify({ name: 'Team', json: '{"tasks":[],"lists":[]}' }) })).json()
+  const id = created.space.id
+  const inv = await (await req(`/api/spaces/${id}/invite`, { method: 'POST', headers: A, body: JSON.stringify({ role: 'uploader' }) })).json()
+  const joined = await (await req('/api/spaces/join', { method: 'POST', headers: { ...U, 'content-type': 'application/json' }, body: JSON.stringify({ code: inv.invite.code }) })).json()
+  assert.equal(joined.space.role, 'uploader')
+  assert.equal((await req(`/api/spaces/${id}`, { headers: U })).status, 200)
+  assert.equal((await req(`/api/spaces/${id}`, { method: 'PUT', headers: { ...U, 'content-type': 'application/json' }, body: JSON.stringify({ json: '{"tasks":[],"lists":[]}' }) })).status, 403)
+  assert.equal((await req(`/api/spaces/${id}/invite`, { method: 'POST', headers: { ...U, 'content-type': 'application/json' }, body: JSON.stringify({ role: 'editor' }) })).status, 403)
+  const up = await req(`/api/files?spaceId=${id}`, { method: 'POST', headers: { ...U, 'x-file-name': 'note.txt', 'x-file-type': 'text/plain' }, body: 'hello' })
+  assert.equal(up.status, 201)
+  const file = (await up.json()).file
+  assert.equal(await (await req(`/api/files/${file.id}`, { headers: U })).text(), 'hello')
+  assert.equal((await req(`/api/files/${file.id}`, { method: 'DELETE', headers: U })).status, 200)
+  assert.equal((await req(`/api/spaces/${id}/members/u2`, { method: 'PATCH', headers: A, body: JSON.stringify({ role: 'viewer' }) })).status, 200)
+  assert.equal((await req(`/api/files?spaceId=${id}`, { method: 'POST', headers: { ...U, 'x-file-name': 'x.txt' }, body: 'no' })).status, 403)
+  assert.equal((await req('/api/spaces', { method: 'POST', headers: { ...A, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'T', json: '{}' }) })).status, 200)
+  assert.equal((await req(`/api/spaces/${id}/members/u2`, { method: 'PATCH', headers: A, body: JSON.stringify({ role: 'bogus' }) })).status, 400)
 })

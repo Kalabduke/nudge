@@ -1,4 +1,5 @@
 import {
+  Archive,
   CalendarClock,
   CalendarDays,
   Check,
@@ -10,6 +11,7 @@ import {
   PanelLeftClose,
   Palette,
   Pencil,
+  Pin,
   Plus,
   Settings,
   Share2,
@@ -31,7 +33,7 @@ import { BackgroundPicker, type BackgroundProps } from './BackgroundPicker'
 import { ListAppearance } from './ListAppearance'
 import { useDrag, viewKey } from './dnd'
 import { LIST_ICONS } from './listIcons'
-import { countOpen, type Task, type TaskList, type View } from './store'
+import { countOpen, pinFirst, type Task, type TaskList, type View } from './store'
 
 export const SIDEBAR_WIDTH = 224
 
@@ -41,6 +43,7 @@ export const SMART_ICONS: Record<SmartListId, LucideIcon> = {
   upcoming: CalendarClock,
   starred: Star,
   completed: CircleCheckBig,
+  archived: Archive,
 }
 
 type Props = {
@@ -114,7 +117,7 @@ export function Sidebar(props: Props) {
 
         <ul className="flex flex-col gap-px">
           <AnimatePresence initial={false} mode="popLayout">
-            {lists.map((l) => {
+            {pinFirst(lists).map((l) => {
               const v: View = { kind: 'list', id: l.id }
               return (
                 <motion.li
@@ -319,6 +322,14 @@ function UserListItem({
                     }}
                   />
                   <MenuItem icon={Palette} label="Icon & colour" onClick={() => setMenu('style')} />
+                  <MenuItem
+                    icon={Pin}
+                    label={list.pinned ? 'Unpin list' : 'Pin list'}
+                    onClick={() => {
+                      setMenu('closed')
+                      onUpdate({ pinned: !list.pinned })
+                    }}
+                  />
                   <MenuItem
                     icon={Share2}
                     label="Share link"
