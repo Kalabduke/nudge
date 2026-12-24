@@ -144,6 +144,7 @@ export function App() {
   const [joinCode, setJoinCode] = useState<string | null>(() => inviteCodeFromPath())
   const [activeSpace, setActiveSpace] = useState<SpaceInfo | null>(() => loadActiveSpace())
   const spaceIdRef = useRef<string | null>(activeSpace?.id ?? null)
+  const spaceCacheRef = useRef<Map<string | null, { state: State }>>(new Map())
   spaceIdRef.current = activeSpace?.id ?? null
   const spaceRoleRef = useRef<SpaceInfo['role'] | null>(activeSpace?.role ?? null)
   spaceRoleRef.current = activeSpace?.role ?? null
@@ -818,81 +819,6 @@ export function App() {
     notify('Signed out. Your tasks stay on this device.')
   }, [notify])
 
-  // Switch between personal tasks and a shared team space, loading its copy from the server.
-  const switchSpace = useCallback(
-    async (space: SpaceInfo | null) => {
-      if (spaceIdRef.current === (space?.id ?? null)) {
-        setActiveSpace(space)
-        return
-      }
-      try {
-        if (accountRef.current) await runSync(() => pullFromServer(false))
-      } catch {
-        /* keep the local copy */
-      }
-      syncBase.current = null
-      saveSyncSnapshot(null)
-      lastPullAt.current = 0
-      spaceIdRef.current = space?.id ?? null
-      spaceRoleRef.current = space?.role ?? null
-      setActiveSpace(space)
-      try {
-        if (space) localStorage.setItem(SPACE_KEY, JSON.stringify(space))
-        else localStorage.removeItem(SPACE_KEY)
-      } catch {
-        /* storage blocked */
-      }
-      setQuery('')
-      setDateFilter(null)
-      setTagFilter([])
-      setSelectedIds(new Set())
-      setView({ kind: 'smart', id: 'inbox' })
-      setSyncError(null)
-      if (!space) {
-        setSyncStatus('idle')
-        try {
-          await runSync(async () => {
-            if (!sessionVerified.current) {
-              const ok = await ensureSession()
-              if (!ok) return
-            }
-            await pullFromServer(false)
-          })
-        } catch {
-          /* offline: personal copy stays */
-        }
-        notify('Back to your personal tasks.')
-        return
-      }
-      setSyncStatus('syncing')
-      try {
-        await runSync(async () => {
-          if (!sessionVerified.current) {
-            const ok = await ensureSession()
-            if (!ok) return
-          }
-          const remote = await fetchRemote(space.id)
-          if (remote) {
-            const st = parseImport(remote.json).state
-            actions.replace(st)
-            recordSnapshot(st, remote.updatedAt, remote.revision)
-          }
-          setSyncStatus('synced')
-        })
-        notify(
-          <>
-            Opened team space <span className="font-semibold">{space.name}</span> ({space.role}).
-          </>
-        )
-      } catch (error) {
-        setSyncStatus('error')
-        setSyncError(syncReason(error))
-        notify('Could not load the team space. Check your connection.')
-      }
-    },
-    [actions, ensureSession, notify, pullFromServer, recordSnapshot, runSync],
-  )
-
   // Move one task into a team space. Members then see it there. A private task
   // stays on this device only.
   const shareTaskToTeam = useCallback(
@@ -924,6 +850,80 @@ export function App() {
       }
     },
     [actions, ensureSession, notify],
+  )
+
+  // Switch between personal tasks and a shared team space, loading its copy from the server.
+  const switchSpace = useCallback(
+    async (space: SpaceInfo | null) => {
+      if (spaceIdRef.current === (space?.id ?? null)) {
+        setActiveSpace(space)
+        return
+      }
+      // Remember the current space so going back is instant.
+      spaceCacheRef.current.set(spaceIdRef.current ?? null, { state: stateRef.current })
+      syncBase.current = null
+      saveSyncSnapshot(null)
+      lastPullAt.current = 0
+      spaceIdRef.current = space?.id ?? null
+      spaceRoleRef.current = space?.role ?? null
+      setActiveSpace(space)
+      try {
+        if (space) localStorage.setItem(SPACE_KEY, JSON.stringify(space))
+        else localStorage.removeItem(SPACE_KEY)
+      } catch {
+        /* storage blocked */
+      }
+      setQuery('')
+      setDateFilter(null)
+      setTagFilter([])
+      setSelectedIds(new Set())
+      setView({ kind: 'smart', id: 'inbox' })
+      setSyncError(null)
+      // Show the cached copy at once, then refresh from the server.
+      const cached = spaceCacheRef.current.get(space?.id ?? null)
+      if (cached) actions.replace(cached.state)
+      if (!space) {
+        setSyncStatus('idle')
+      } else {
+        setSyncStatus('syncing')
+      }
+      try {
+        await runSync(async () => {
+          if (!sessionVerified.current) {
+            const ok = await ensureSession()
+            if (!ok) return
+          }
+          if (space) {
+            const remote = await fetchRemote(space.id)
+            if (remote) {
+              const st = parseImport(remote.json).state
+              actions.replace(st)
+              recordSnapshot(st, remote.updatedAt, remote.revision)
+              spaceCacheRef.current.set(space.id, { state: st })
+            }
+            setSyncStatus('synced')
+          } else {
+            await pullFromServer(false)
+            spaceCacheRef.current.set(null, { state: stateRef.current })
+            setSyncStatus('idle')
+          }
+        })
+        if (space) {
+          notify(
+            <>
+              Opened team space <span className="font-semibold">{space.name}</span> ({space.role}).
+            </>,
+          )
+        } else {
+          notify('Back to your personal tasks.')
+        }
+      } catch (error) {
+        setSyncStatus('error')
+        setSyncError(syncReason(error))
+        notify('Could not load the team space. Check your connection.')
+      }
+    },
+    [actions, ensureSession, notify, pullFromServer, recordSnapshot, runSync],
   )
 
   // Join a team space from an invite code (typed in Settings, or inside an invite link).
