@@ -893,6 +893,39 @@ export function App() {
     [actions, ensureSession, notify, pullFromServer, recordSnapshot, runSync],
   )
 
+  // Move one task into a team space. Members then see it there. A private task
+  // stays on this device only.
+  const shareTaskToTeam = useCallback(
+    async (taskId: string, teamId: string | null) => {
+      const task = stateRef.current.tasks.find((t) => t.id === taskId)
+      if (!task) return
+      if (!teamId || teamId === task.teamId) {
+        actions.updateTask(taskId, { teamId })
+        return
+      }
+      if (teamId === spaceIdRef.current) {
+        actions.updateTask(taskId, { teamId })
+        return
+      }
+      if (!accountRef.current) {
+        notify('Sign in to share a task with a team.')
+        return
+      }
+      try {
+        if (!(await ensureSession())) return
+        const remote = await fetchRemote(teamId)
+        const base = remote ? parseImport(remote.json).state : stateRef.current
+        const next = { ...base, tasks: [...base.tasks.filter((t) => t.id !== taskId), { ...task, teamId }] }
+        await pushRemote(JSON.stringify(next), teamId)
+        actions.removeTask(taskId)
+        notify('Task moved to the team. Open that team space to see it.')
+      } catch (error) {
+        notify(error instanceof Error ? error.message : 'Could not share the task with that team.')
+      }
+    },
+    [actions, ensureSession, notify],
+  )
+
   // Join a team space from an invite code (typed in Settings, or inside an invite link).
   const handleJoinCode = useCallback(
     async (code: string) => {
@@ -1820,6 +1853,7 @@ export function App() {
               tags={state.tags}
               fields={state.fields ?? []}
               spaceId={activeSpace?.id ?? null}
+              onTeamChange={(taskId, teamId) => void shareTaskToTeam(taskId, teamId)}
               onClose={() => setOpenId(null)}
               onUpdate={(id, patch) => {
                 if (viewOnly) {

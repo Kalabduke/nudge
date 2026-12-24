@@ -304,7 +304,7 @@ export async function handleMcp(db: D1Database, token: string | undefined, body:
         result: {
           protocolVersion: typeof params.protocolVersion === 'string' ? params.protocolVersion : '2025-03-26',
           capabilities: { tools: {} },
-          serverInfo: { name: 'nudge', version: '0.3.8' },
+          serverInfo: { name: 'nudge', version: '0.3.10' },
         },
       },
     }

@@ -45,6 +45,8 @@ type Props = {
   onDuplicate: (task: Task) => void
   /** Active team space, so uploaded files are visible to its members. */
   spaceId?: string | null
+  /** Move the task to a team space, or back to private when null. */
+  onTeamChange?: (taskId: string, teamId: string | null) => void
 }
 
 const created = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
@@ -65,7 +67,7 @@ export function TaskDrawer({ task, ...rest }: Props) {
 
 type Picking = 'date' | 'list' | 'blocked' | 'repeat' | 'tags' | 'remind' | null
 
-function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, onToggle, onRemove, onCreateTag, onSaveTemplate, onDuplicate, spaceId = null }: Props & { task: Task }) {
+function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, onToggle, onRemove, onCreateTag, onSaveTemplate, onDuplicate, spaceId = null, onTeamChange }: Props & { task: Task }) {
   const [title, setTitle] = useState(task.title)
   const [savedTpl, setSavedTpl] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -529,8 +531,8 @@ function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, 
               onChange={(e) => {
                 const id = e.target.value || null
                 const nextTeam = spaces.find((s) => s.id === id) ?? null
-                update({ teamId: id, ...(nextTeam ? { assignees: [] } : {}) })
-                if (!nextTeam) return
+                if (onTeamChange) onTeamChange(task.id, id)
+                else update({ teamId: id, ...(nextTeam ? { assignees: [] } : {}) })
               }}
               aria-label="Team that can see this task"
               className="h-9 max-w-full rounded-[10px] border border-line bg-field px-2.5 text-[13.5px] font-medium text-ink outline-none focus-visible:outline-2 focus-visible:outline-inbox"
