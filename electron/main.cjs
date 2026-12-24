@@ -2,12 +2,74 @@
 // private tasky:// origin, so localStorage is stable between launches and the
 // app has no address bar, tabs or browser menus. Made by Kaleab Abduke.
 
-const { app, BrowserWindow, dialog, ipcMain, net, protocol, shell, Notification } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, shell, Notification, Tray, nativeImage } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 
 const ROOT = path.join(__dirname, '..', 'dist', 'client')
+
+// The app stays in the tray after the window closes, so reminder timers keep
+// running and show a notification at the right minute.
+let tray = null
+let quitting = false
+let appWindow = null
+const reminderTimers = new Map()
+
+function windowOrNull() {
+  const win = appWindow && !appWindow.isDestroyed() ? appWindow : BrowserWindow.getAllWindows()[0]
+  return win && !win.isDestroyed() ? win : null
+}
+
+function showWindow() {
+  const win = windowOrNull()
+  if (!win) return
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+}
+
+function reminderNotification(payload) {
+  try {
+    const title = typeof payload?.title === 'string' ? payload.title.slice(0, 120) : 'Nudge'
+    const body = typeof payload?.body === 'string' ? payload.body.slice(0, 200) : 'A task is due.'
+    const taskId = typeof payload?.taskId === 'string' ? payload.taskId : ''
+    const note = new Notification({ title, body, icon: path.join(ROOT, 'icons', 'icon-192.png') })
+    note.on('click', () => {
+      showWindow()
+      const win = windowOrNull()
+      if (win && taskId) win.webContents.send('nudge:reminder-action', { taskId, action: 'open' })
+    })
+    note.show()
+  } catch {
+    /* notifications may be off: the in-app reminder still works */
+  }
+}
+
+function createTray() {
+  if (tray) return
+  try {
+    const icon = nativeImage.createFromPath(path.join(ROOT, 'icons', 'icon-192.png')).resize({ width: 22, height: 22 })
+    tray = new Tray(icon)
+    tray.setToolTip('Nudge')
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: 'Open Nudge', click: showWindow },
+        { type: 'separator' },
+        {
+          label: 'Quit Nudge',
+          click: () => {
+            quitting = true
+            app.quit()
+          },
+        },
+      ]),
+    )
+    tray.on('click', showWindow)
+  } catch {
+    tray = null
+  }
+}
 
 // Keep local tasks and the saved background when the name changes: copy the
 // first old profile folder once, then always use "Nudge".
@@ -95,6 +157,17 @@ function createWindow() {
   })
 
   win.loadURL('tasky://app/')
+
+  // Closing the window keeps Nudge in the tray. Reminders still arrive, and
+  // the tray menu has Open and Quit.
+  win.on('close', (event) => {
+    if (quitting) return
+    event.preventDefault()
+    win.hide()
+  })
+
+  appWindow = win
+  return win
 }
 
 // --- Auto update (Windows installer + Linux AppImage). On start, every
@@ -254,40 +327,69 @@ app.whenReady().then(() => {
   })
 
   createWindow()
-  const win = BrowserWindow.getAllWindows()[0]
+  createTray()
+  // Start with the computer so closed-window reminders still arrive. The
+  // window opens hidden at login and reminders come through the tray process.
+  try {
+    app.setLoginItemSettings({ openAtLogin: true, openAsHidden: true, args: ['--hidden'] })
+  } catch {}
+  if (process.argv.includes('--hidden')) setTimeout(() => windowOrNull()?.hide(), 1200)
+
   ipcMain.handle('nudge:notify', (_event, payload) => {
-    try {
-      const title = typeof payload?.title === 'string' ? payload.title.slice(0, 120) : 'Nudge'
-      const body = typeof payload?.body === 'string' ? payload.body.slice(0, 200) : 'A task is due.'
-      const taskId = typeof payload?.taskId === 'string' ? payload.taskId : ''
-      const opts = { title, body }
-      if (process.platform === 'darwin' && taskId) {
-        opts.actions = [
-          { type: 'button', text: 'Done' },
-          { type: 'button', text: 'Snooze 10 min' },
-        ]
-      }
-      const note = new Notification(opts)
-      const dispatch = (action) => {
-        const target = win && !win.isDestroyed() ? win : BrowserWindow.getAllWindows()[0]
-        if (!target || target.isDestroyed()) return
-        if (target.isMinimized()) target.restore()
-        target.show()
-        target.focus()
-        if (taskId) target.webContents.send('nudge:reminder-action', { taskId, action })
-      }
-      note.on('click', () => dispatch('open'))
-      note.on('action', (_evt, idx) => dispatch(idx === 0 ? 'done' : 'snooze'))
-      note.show()
-    } catch {}
+    // Actions are only sent back to an open window; the notification still shows.
+    const taskId = typeof payload?.taskId === 'string' ? payload.taskId : ''
+    const opts = { title: payload?.title, body: payload?.body, taskId }
+    if (process.platform === 'darwin' && taskId) {
+      try {
+        const note = new Notification({ title: String(payload?.title || 'Nudge'), body: String(payload?.body || 'A task is due.') })
+        note.show()
+      } catch {}
+      return
+    }
+    reminderNotification(opts)
   })
-  setupAutoUpdate(win)
+
+  ipcMain.on('nudge:schedule-reminders', (_event, items) => {
+    for (const timer of reminderTimers.values()) clearTimeout(timer)
+    reminderTimers.clear()
+    if (!Array.isArray(items)) return
+    for (const item of items.slice(0, 100)) {
+      const at = Number(item?.at)
+      if (!Number.isFinite(at) || at <= Date.now()) continue
+      // setTimeout cap is about 24.8 days; reminders further out are re-sent
+      // whenever the app opens or tasks change.
+      const delay = Math.min(at - Date.now(), 2_000_000_000)
+      const timer = setTimeout(() => {
+        reminderNotification({ title: item.title, body: item.body, taskId: item.taskId })
+      }, delay)
+      reminderTimers.set(String(item.id ?? at), timer)
+    }
+  })
+
+  ipcMain.handle('nudge:open-at-login', (_event, enabled) => {
+    try {
+      app.setLoginItemSettings({ openAtLogin: Boolean(enabled), openAsHidden: true, args: ['--hidden'] })
+      return { ok: true }
+    } catch {
+      return { ok: false }
+    }
+  })
+
+  setupAutoUpdate(appWindow)
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
 })
 
+app.on('before-quit', () => {
+  quitting = true
+  for (const timer of reminderTimers.values()) clearTimeout(timer)
+  reminderTimers.clear()
+})
+
+// Keep the process alive in the tray on Windows and Linux too. Quit comes from
+// the tray menu or the app menu, so reminders are not lost on window close.
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit()
+  /* stay in the tray */
 })

@@ -21,7 +21,8 @@ const MAX_REMINDERS = 100
 /** How long after the moment a reminder is set for: five minutes. */
 export const DEFAULT_REMINDER_DELAY = 5 * 60 * 1000
 
-const when = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+// Always show AM/PM, so the time is clear on every device and locale.
+const when = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true })
 
 /** A short label for a reminder moment, e.g. "Dec 12, 9:05 AM". */
 export function reminderLabel(at: number): string {

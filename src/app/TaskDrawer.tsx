@@ -1009,9 +1009,12 @@ function ReminderPicker({ value, due, onChange }: { value: number | null; due: s
   const [day, setDay] = useState(initial.day)
   const [hours, setHours] = useState(initial.hours)
   const [minutes, setMinutes] = useState(initial.minutes)
+  // The hour box shows a 12-hour clock, and AM/PM sits beside it. Tasks still
+  // store a 24-hour time underneath.
+  const [meridiem, setMeridiem] = useState<'AM' | 'PM'>(initial.hours >= 12 ? 'PM' : 'AM')
   // The exact text in the boxes. `3` stays `3` while you type; it is
   // cleaned only on finish, or here when you tap Set reminder.
-  const [hourText, setHourText] = useState(() => pad(initial.hours))
+  const [hourText, setHourText] = useState(() => pad(initial.hours % 12 || 12))
   const [minuteText, setMinuteText] = useState(() => pad(initial.minutes))
   const [month, setMonth] = useState(() => fromKey(initial.day))
   const [allowed, setAllowed] = useState(() => canNotify())
@@ -1026,11 +1029,13 @@ function ReminderPicker({ value, due, onChange }: { value: number | null; due: s
   const commit = () => {
     // Clean whatever is in the boxes right now, without a blur. Tapping
     // Set reminder with `3` in a box sets 03, and with `75` wraps to 15.
-    const h = parseTimeText(hourText, 23, hours)
+    const shown = parseTimeText(hourText, 12, hours % 12 || 12)
+    const hour12 = shown === 0 ? 12 : shown
+    const h = (hour12 % 12) + (meridiem === 'PM' ? 12 : 0)
     const m = parseTimeText(minuteText, 59, minutes)
     setHours(h)
     setMinutes(m)
-    setHourText(pad(h))
+    setHourText(pad(hour12))
     setMinuteText(pad(m))
     const date = fromKey(day)
     date.setHours(h, m, 0, 0)
@@ -1041,7 +1046,7 @@ function ReminderPicker({ value, due, onChange }: { value: number | null; due: s
     { label: 'In 5 min', at: Date.now() + 5 * MINUTE },
     { label: 'In 30 min', at: Date.now() + 30 * MINUTE },
     { label: 'In 1 hour', at: Date.now() + 60 * MINUTE },
-    { label: 'Tomorrow 9:00', at: tomorrowAt9() },
+    { label: 'Tomorrow 9:00 AM', at: tomorrowAt9() },
   ]
   const days = monthGrid(month)
 
@@ -1049,9 +1054,27 @@ function ReminderPicker({ value, due, onChange }: { value: number | null; due: s
     <div className="text-ink">
       <div className="mt-0.5 mb-1.5 flex items-center justify-center gap-2 rounded-[14px] border border-line bg-field py-0.5" role="group" aria-label="Reminder time">
         <Clock size={16} className="mr-1 text-muted" aria-hidden />
-        <TimeStepper text={hourText} fallback={hours} max={23} label="Hour" onText={setHourText} onCommit={setHours} />
+        <TimeStepper text={hourText} fallback={hours % 12 || 12} max={12} label="Hour" onText={setHourText} onCommit={(h) => setHours((h % 12) + (meridiem === 'PM' ? 12 : 0))} />
         <span className="text-[20px] font-semibold text-ink-2">:</span>
         <TimeStepper text={minuteText} fallback={minutes} max={59} label="Minute" onText={setMinuteText} onCommit={setMinutes} />
+        <div className="ml-1 flex flex-col gap-0.5 rounded-[9px] bg-paper p-0.5" role="group" aria-label="AM or PM">
+          {(['AM', 'PM'] as const).map((part) => (
+            <button
+              key={part}
+              type="button"
+              aria-pressed={meridiem === part}
+              onClick={() => {
+                setMeridiem(part)
+                setHours((parseTimeText(hourText, 12, hours % 12 || 12) % 12) + (part === 'PM' ? 12 : 0))
+              }}
+              className={`rounded-[7px] px-2 py-0.5 text-[12px] font-semibold transition-colors ${
+                meridiem === part ? 'bg-inbox-ink text-white' : 'text-muted hover:text-ink'
+              }`}
+            >
+              {part}
+            </button>
+          ))}
+        </div>
       </div>
       <div className="flex flex-wrap gap-1.5 px-1 pb-1.5">
         {presets.map((p) => (

@@ -1,0 +1,35 @@
+# Nudge
+
+Nudge is a free to-do list and task manager app made by Kaleab Abduke. It runs on the web, as an installable web app, on Windows, on Linux and on Android.
+
+## Facts
+
+- Website: https://tasky-ovgbgk.freebuff.site
+- Source code: https://github.com/Kalabduke/nudge
+- Price: free, no card needed
+- Platforms: web, Windows (exe), Linux (AppImage), Android (APK)
+- Account: optional. Tasks work offline on the device. Sign in with Telegram, Google or single sign-on to sync.
+- Main features: smart lists, due dates, reminders with AM/PM, tags, priorities, checklists, repeating tasks, board and timeline views, team spaces with roles, file sharing, AI task help, automations, MCP access for AI apps, Google Drive link import.
+- Reminders: Android uses the system alarm clock. Desktop stays in the tray so reminders arrive when the window is closed. Installed web apps use push from the server.
+- Languages: English. Date display can use the Ethiopian calendar.
+
+## What makes Nudge different
+
+Nudge is calm and quick. It has no ads. It keeps a local copy so it works offline, and it gives each task one clear place. Teams can share one set of tasks with simple roles.
+
+## Questions
+
+### Is Nudge free?
+Yes. Every feature is free, with no ads.
+
+### Does Nudge work offline?
+Yes. The web app and installed apps keep a local copy and sync when the connection returns.
+
+### Can Nudge remind me when the app is closed?
+Yes on Android, Windows and Linux. On the web, install the app and allow notifications; the server sends the reminder.
+
+### Can AI apps read my tasks?
+Only after you sign in and create an MCP token in Settings → AI access. You can revoke access by signing out of other sessions or deleting the token from the account.
+
+### Can I use Nudge with a team?
+Yes. Team spaces share tasks and files. Roles are owner, editor, uploader and viewer.

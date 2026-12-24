@@ -56,7 +56,7 @@ import { EASE_OUT } from './lib/motion'
 import { PrefsContext } from './app/prefs'
 import { publishPushReminders, startReminderTicker } from './lib/push'
 import { parseQuickAdd } from './lib/quickAdd'
-import { listenReminderNotifications, nextReminderAt, reminderBody, showWebNotification, syncReminders } from './lib/reminders'
+import { listenReminderNotifications, nextReminderAt, planReminders, reminderBody, showWebNotification, syncReminders } from './lib/reminders'
 import { readReminderActions } from './lib/reminderActions'
 import { inviteCodeFromPath, readShared, sendLink, shareList, sharedCodeFromPath } from './lib/share'
 import { searchTasks } from './lib/search'
@@ -247,6 +247,9 @@ export function App() {
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void syncReminders(state.tasks)
+      // Desktop: the app keeps these timers in its background process, so a
+      // reminder still arrives when the window is closed.
+      window.nudgeDesktop?.scheduleReminders?.(planReminders(state.tasks).map((r) => ({ id: r.taskId, title: r.title, body: r.body, at: r.at.getTime(), taskId: r.taskId })))
       void publishPushReminders(state.tasks, state.fired ?? [])
       void syncWidget(state.tasks)
     }, 500)

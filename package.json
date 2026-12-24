@@ -1,7 +1,7 @@
 {
   "name": "nudge",
   "private": true,
-  "version": "0.3.8",
+  "version": "0.3.9",
   "description": "Nudge — a calm to-do list with smart lists, due dates, tags and reminders.",
   "author": "Kaleab Abduke",
   "desktopName": "nudge.desktop",
@@ -16,7 +16,7 @@
     "appimage": "vite build && node scripts/postbuild.mjs && electron-builder --linux AppImage",
     "windows": "vite build && node scripts/postbuild.mjs && electron-builder --win nsis",
     "android:sync": "vite build && node scripts/postbuild.mjs && cap sync android",
-    "apk": "vite build && node scripts/postbuild.mjs && cap sync android && cd android && ./gradlew assembleRelease && cd .. && cp android/app/build/outputs/apk/release/app-release.apk release/Nudge-0.3.8-android.apk",
+    "apk": "vite build && node scripts/postbuild.mjs && cap sync android && cd android && ./gradlew assembleRelease && cd .. && cp android/app/build/outputs/apk/release/app-release.apk release/Nudge-0.3.9-android.apk",
     "release": "node scripts/publish-update.mjs"
   },
   "dependencies": {

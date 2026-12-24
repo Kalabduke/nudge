@@ -10,6 +10,8 @@ contextBridge.exposeInMainWorld('nudgeDesktop', {
     return () => ipcRenderer.removeListener('nudge:update-status', wrapped)
   },
   showNotification: (payload) => ipcRenderer.invoke('nudge:notify', payload),
+  scheduleReminders: (items) => ipcRenderer.send('nudge:schedule-reminders', items),
+  setOpenAtLogin: (enabled) => ipcRenderer.invoke('nudge:open-at-login', enabled),
   onReminderAction: (listener) => {
     if (typeof listener !== 'function') return () => {}
     const wrapped = (_event, payload) => listener(payload)
