@@ -1294,7 +1294,6 @@ app.post('/oauth/callback', async (c) => {
 })
 
 app.get('/oauth/callback', async (c) => {
-  const origin = 'https://tasky-ovgbgk.freebuff.site'
   const oauthState = c.req.query('state') ?? ''
   if (!oauthState) return c.json({ error: 'invalid_request' }, 400)
 
