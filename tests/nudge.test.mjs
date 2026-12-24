@@ -875,6 +875,17 @@ test('AI endpoint needs sign-in, uses AI_API_KEY and proxies chat completions', 
     assert.equal(seen.init.headers.authorization, 'Bearer sk-test')
     assert.equal(JSON.parse(seen.init.body).model, 'test-model')
     assert.ok(JSON.parse(seen.init.body).messages[0].content.includes('subtask'))
+    assert.equal(seen.init.headers['user-agent'], undefined)
+
+    // AgentRouter needs a coding-client User-Agent; the Worker adds one by default.
+    const arEnv = { ...env, AI_BASE_URL: 'https://agentrouter.org/v1', AI_MODEL: 'deepseek-v4.1-flash' }
+    assert.equal((await req('/api/ai', { method: 'POST', headers: auth, body: JSON.stringify({ mode: 'summary', title: 'T', notes: 'N' }) }, arEnv)).status, 200)
+    assert.equal(seen.url, 'https://agentrouter.org/v1/chat/completions')
+    assert.equal(seen.init.headers['user-agent'], 'claude-cli/1.0.60 (external, cli)')
+    assert.equal(JSON.parse(seen.init.body).model, 'deepseek-v4.1-flash')
+    const customEnv = { ...arEnv, AI_USER_AGENT: 'opencode/2.2.5' }
+    await req('/api/ai', { method: 'POST', headers: auth, body: JSON.stringify({ mode: 'summary', title: 'T', notes: 'N' }) }, customEnv)
+    assert.equal(seen.init.headers['user-agent'], 'opencode/2.2.5')
 
     const noNotes = await req('/api/ai', { method: 'POST', headers: auth, body: JSON.stringify({ mode: 'summary', title: ' ', notes: '' }) }, env)
     assert.equal(noNotes.status, 400)

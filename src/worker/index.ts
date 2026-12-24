@@ -579,9 +579,16 @@ app.post('/api/ai', async (c) => {
 
     const base = (c.env.AI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '')
     if (!base.startsWith('https://')) return badRequest(c, 'AI_BASE_URL must use https.', 500)
+    // AgentRouter and similar gateways only accept known coding-client names.
+    const agentRouter = base.includes('agentrouter.org')
+    const userAgent = c.env.AI_USER_AGENT?.trim() || (agentRouter ? 'claude-cli/1.0.60 (external, cli)' : '')
     const res = await fetch(`${base}/chat/completions`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${key}`,
+        ...(userAgent ? { 'user-agent': userAgent } : {}),
+      },
       body: JSON.stringify({
         model: c.env.AI_MODEL || 'gpt-4o-mini',
         temperature: 0.3,

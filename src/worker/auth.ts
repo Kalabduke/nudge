@@ -16,6 +16,8 @@ export type Env = {
   AI_MODEL?: string
   /** Optional API base; defaults to https://api.openai.com/v1. */
   AI_BASE_URL?: string
+  /** Optional User-Agent for providers that require a client name (e.g. AgentRouter). */
+  AI_USER_AGENT?: string
   /** OpenID Connect single sign-on. */
   OIDC_ISSUER?: string
   OIDC_CLIENT_ID?: string
