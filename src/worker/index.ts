@@ -3,7 +3,7 @@ import { Hono } from 'hono'
 import { cleanReminders, deviceStatus, lastTick, publicKey, runTick, saveDevice, syncUserPushReminders, takeDue, type PushReminder } from './push'
 import { readShare, saveShare } from './shares'
 import { deleteFile, deleteSpaceFiles, deleteUserFiles, ensureFilesSchema, getFileMeta, MAX_FILE_BYTES, readFileBytes, saveFile } from './files'
-import { createMcpToken, ensureMcpSchema, handleMcp, importDriveFile } from './mcp'
+import { createMcpToken, createOAuthCode, ensureMcpSchema, ensureOAuthSchema, handleMcp, importDriveFile, oauthClient, registerOAuthClient, exchangeOAuthCode } from './mcp'
 import { aiRateLimit } from './ratelimit'
 import { exchangeOidcCode, oidcConfig, oidcDiscovery, pkceChallenge, verifyOidcToken } from './oidc'
 import {
@@ -1136,6 +1136,125 @@ app.post('/api/mcp-token', async (c) => {
     return c.json({ token, url: 'https://tasky-ovgbgk.freebuff.site/api/mcp' }, 201, PRIVATE)
   } catch {
     return badRequest(c, 'Could not create an MCP token.', 500)
+  }
+})
+
+// ---- OAuth discovery (for Gemini MCP connection) ----
+app.get('/.well-known/oauth-protected-resource', (c) => {
+  const origin = 'https://tasky-ovgbgk.freebuff.site'
+  return c.json({
+    resource: origin + '/api/mcp',
+    authorization_servers: [origin],
+    bearer_methods_supported: ['header'],
+    scopes_supported: ['openid', 'email', 'profile'],
+  })
+})
+
+app.get('/.well-known/oauth-authorization-server', (c) => {
+  const origin = 'https://tasky-ovgbgk.freebuff.site'
+  return c.json({
+    issuer: origin,
+    authorization_endpoint: origin + '/oauth/authorize',
+    token_endpoint: origin + '/oauth/token',
+    registration_endpoint: origin + '/oauth/register',
+    response_types_supported: ['code'],
+    grant_types_supported: ['authorization_code'],
+    code_challenge_methods_supported: ['S256', 'plain'],
+    token_endpoint_auth_methods_supported: ['none', 'client_secret_basic'],
+    scopes_supported: ['openid', 'email', 'profile'],
+  })
+})
+
+app.post('/oauth/register', async (c) => {
+  try {
+    await ensureOAuthSchema(c.env.DB)
+    const body = await c.req.json() as { client_name?: string; redirect_uris?: string[] }
+    const name = typeof body.client_name === 'string' ? body.client_name : 'MCP client'
+    const redirectUris = Array.isArray(body.redirect_uris) ? body.redirect_uris.filter((u): u is string => typeof u === 'string') : []
+    if (redirectUris.length === 0) return c.json({ error: 'redirect_uris required' }, 400)
+    const result = await registerOAuthClient(c.env.DB, name, redirectUris)
+    return c.json({ client_id: result.clientId, client_secret: result.clientSecret, client_name: name, redirect_uris: redirectUris }, 201)
+  } catch {
+    return c.json({ error: 'Registration failed' }, 500)
+  }
+})
+
+// OAuth 2.0 Authorization endpoint
+app.get('/oauth/authorize', async (c) => {
+  const origin = 'https://tasky-ovgbgk.freebuff.site'
+  const params = Object.fromEntries(new URL(c.req.url).searchParams.entries())
+  const clientId = params.client_id
+  const redirectUri = params.redirect_uri
+  const responseType = params.response_type
+  const codeChallenge = params.code_challenge
+  const codeChallengeMethod = params.code_challenge_method || 'S256'
+  const state = params.state || randomToken().slice(0, 32)
+
+  if (!clientId || !redirectUri || !responseType || (codeChallengeMethod !== 'S256' && codeChallengeMethod !== 'plain')) {
+    return c.json({ error: 'invalid_request' }, 400)
+  }
+
+  // Verify client exists
+  const client = await oauthClient(c.env.DB, clientId)
+  if (!client) return c.json({ error: 'invalid_client' }, 400)
+  if (!client.redirectUris.includes(redirectUri)) return c.json({ error: 'invalid_redirect_uri' }, 400)
+
+  // Generate PKCE verifier
+  const codeVerifier = randomToken().slice(0, 128)
+  const code = await createOAuthCode(c.env.DB, clientId, '', redirectUri, codeChallenge, codeChallengeMethod)
+  await c.env.DB.prepare('UPDATE oauth_codes SET user_id = ? WHERE code = ?').bind(state, code).run()
+
+  // Store state and verifier for callback
+  await c.env.DB.prepare('DELETE FROM oauth_state WHERE state = ?').bind(state).run()
+  await c.env.DB.prepare('INSERT INTO oauth_state (state, client_id, code, code_verifier) VALUES (?, ?, ?, ?)').bind(state, clientId, code, codeVerifier).run()
+
+  // Start Google sign-in
+  const challenge = await startAuthChallenge(c.env.DB, 'google')
+  const loginUrl = `${origin}/api/auth/google/login?state=${challenge.state}`
+
+  // Redirect to Google login, then callback will create code
+  return c.redirect(loginUrl, 302)
+})
+
+// OAuth 2.0 Token endpoint
+app.post('/oauth/token', async (c) => {
+  try {
+    const body = await c.req.json() as { grant_type?: string; code?: string; redirect_uri?: string; client_id?: string; client_secret?: string; code_verifier?: string }
+    const grantType = body.grant_type
+    const code = body.code
+    const redirectUri = body.redirect_uri
+    const clientId = body.client_id
+    const clientSecret = body.client_secret
+    const codeVerifier = body.code_verifier
+
+    if (grantType !== 'authorization_code' || !code || !redirectUri || !clientId) {
+      return c.json({ error: 'invalid_request', error_description: 'authorization_code, code, redirect_uri, client_id required' }, 400)
+    }
+
+    // Verify client
+    const client = await oauthClient(c.env.DB, clientId)
+    if (!client) return c.json({ error: 'invalid_client' }, 400)
+
+    // Verify client secret if using client_secret_basic
+    if (clientSecret !== client.clientSecret) return c.json({ error: 'invalid_client' }, 400)
+
+    // Exchange code for token
+    const userId = await exchangeOAuthCode(c.env.DB, code, clientId, redirectUri as string, codeVerifier as string)
+    if (!userId) return c.json({ error: 'invalid_grant' }, 400)
+
+    // Create session token
+    const token = await createMcpToken(c.env.DB, userId, 'Gemini OAuth')
+    const expiresAt = Date.now() + 30 * 24 * 60 * 60 * 1000 // 30 days
+
+    return c.json({
+      access_token: token,
+      token_type: 'Bearer',
+      expires_in: 30 * 24 * 60 * 60,
+      expires_at: new Date(expiresAt).toISOString(),
+      scope: 'openid email profile'
+    })
+  } catch {
+    return c.json({ error: 'server_error' }, 500)
   }
 })
 

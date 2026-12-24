@@ -3,7 +3,7 @@
 
 import { ensureSchema, randomToken, userForToken } from './auth'
 import { ensureFilesSchema, MAX_FILE_BYTES, saveFile } from './files'
-import { ensureSpacesSchema, getSpace, listSpaces, memberRole, updateSpace, type SpaceRole } from './spaces'
+import { ensureSpacesSchema, getSpace, listSpaces, memberRole, updateSpace, createSpace, createInvite, setMemberRole, listMembers, deleteSpace, type SpaceRole } from './spaces'
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS mcp_tokens (
   token_hash TEXT PRIMARY KEY,
@@ -11,6 +11,11 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS mcp_tokens (
   name TEXT NOT NULL,
   created_at INTEGER NOT NULL
 )`
+
+async function hashToken(token: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
 
 const ready = new WeakMap<D1Database, Promise<void>>()
 export function ensureMcpSchema(db: D1Database): Promise<void> {
@@ -25,9 +30,11 @@ export function ensureMcpSchema(db: D1Database): Promise<void> {
   return pending
 }
 
-async function hashToken(token: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+export async function ensureOAuthSchema(db: D1Database): Promise<void> {
+  await ensureMcpSchema(db)
+  await db.prepare('CREATE TABLE IF NOT EXISTS oauth_clients (client_id TEXT PRIMARY KEY, client_secret TEXT NOT NULL, name TEXT NOT NULL, redirect_uris TEXT NOT NULL, created_at INTEGER NOT NULL)').run()
+  await db.prepare('CREATE TABLE IF NOT EXISTS oauth_codes (code TEXT PRIMARY KEY, client_id TEXT NOT NULL, user_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, code_challenge TEXT NOT NULL, code_challenge_method TEXT NOT NULL, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL)').run()
+  await db.prepare('CREATE TABLE IF NOT EXISTS oauth_state (state TEXT PRIMARY KEY, client_id TEXT NOT NULL, code TEXT NOT NULL, code_verifier TEXT NOT NULL, created_at INTEGER NOT NULL)').run()
 }
 
 export async function createMcpToken(db: D1Database, userId: string, name = 'AI client'): Promise<string> {
@@ -50,6 +57,53 @@ export async function mcpUser(db: D1Database, token: string | undefined): Promis
   }
   const found = await userForToken(db, token)
   return found?.id ?? null
+}
+
+export async function registerOAuthClient(db: D1Database, name: string, redirectUris: string[]): Promise<{ clientId: string; clientSecret: string }> {
+  await ensureOAuthSchema(db)
+  const clientId = `client_${randomToken().slice(0, 16)}`
+  const clientSecret = randomToken()
+  await db.prepare('INSERT INTO oauth_clients (client_id, client_secret, name, redirect_uris, created_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(clientId, await hashToken(clientSecret), name.slice(0, 60), JSON.stringify(redirectUris), Date.now()).run()
+  return { clientId, clientSecret }
+}
+
+export async function oauthClient(db: D1Database, clientId: string): Promise<{ clientSecret: string; redirectUris: string[] } | null> {
+  await ensureOAuthSchema(db)
+  const row = await db.prepare('SELECT client_secret, redirect_uris FROM oauth_clients WHERE client_id = ?').bind(clientId).first<{ client_secret: string; redirect_uris: string }>()
+  if (!row) return null
+  return { clientSecret: row.client_secret, redirectUris: JSON.parse(row.redirect_uris) }
+}
+
+export async function createOAuthCode(db: D1Database, clientId: string, userId: string, redirectUri: string, codeChallenge: string, method: string): Promise<string> {
+  await ensureOAuthSchema(db)
+  const code = randomToken()
+  const expiresAt = Date.now() + 10 * 60 * 1000
+  await db.prepare('INSERT INTO oauth_codes (code, client_id, user_id, redirect_uri, code_challenge, code_challenge_method, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(code, clientId, userId, redirectUri, codeChallenge, method, expiresAt, Date.now()).run()
+  return code
+}
+
+export async function exchangeOAuthCode(db: D1Database, code: string, clientId: string, redirectUri: string, codeVerifier: string): Promise<string | null> {
+  await ensureOAuthSchema(db)
+  const row = await db.prepare('SELECT client_id, user_id, redirect_uri, code_challenge, code_challenge_method, expires_at FROM oauth_codes WHERE code = ?').bind(code).first<{ client_id: string; user_id: string; redirect_uri: string; code_challenge: string; code_challenge_method: string; expires_at: number }>()
+  if (!row) return null
+  if (row.client_id !== clientId || row.redirect_uri !== redirectUri) return null
+  if (row.expires_at < Date.now()) return null
+  // Verify PKCE
+  if (row.code_challenge_method === 'S256') {
+    const encoder = new TextEncoder()
+    const data = encoder.encode(codeVerifier)
+    const digest = await crypto.subtle.digest('SHA-256', data)
+    const computed = btoa(String.fromCharCode(...new Uint8Array(digest))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    if (computed !== row.code_challenge) return null
+  } else if (row.code_challenge_method === 'plain') {
+    if (codeVerifier !== row.code_challenge) return null
+  }
+  // Delete used code
+  await db.prepare('DELETE FROM oauth_codes WHERE code = ?').bind(code).run()
+  // Create and return an mcp_ token for this user
+  return await createMcpToken(db, row.user_id, 'Gemini OAuth')
 }
 
 type Json = Record<string, unknown>
@@ -115,13 +169,13 @@ const TOOLS = [
   },
   {
     name: 'create_task',
-    description: 'Create a task. Fields: title (required), notes, due (YYYY-MM-DD), priority (0-3), listId, assignees, tags. Optional spaceId.',
-    inputSchema: { type: 'object', properties: { title: { type: 'string' }, notes: { type: 'string' }, due: { type: 'string' }, priority: { type: 'number' }, listId: { type: 'string' }, assignees: { type: 'array', items: { type: 'string' } }, spaceId: { type: 'string' } }, required: ['title'] },
+    description: 'Create a task. Fields: title (required), notes, due (YYYY-MM-DD), priority (0-3), listId, assignees, tags, sharedWith, personalReminders. Optional spaceId.',
+    inputSchema: { type: 'object', properties: { title: { type: 'string' }, notes: { type: 'string' }, due: { type: 'string' }, priority: { type: 'number' }, listId: { type: 'string' }, assignees: { type: 'array', items: { type: 'string' } }, sharedWith: { type: 'array', items: { type: 'string' } }, personalReminders: { type: 'object' }, spaceId: { type: 'string' } }, required: ['title'] },
   },
   {
     name: 'update_task',
-    description: 'Update a task by id. Any of: title, notes, due, priority, listId, starred, archived, assignees. Optional spaceId.',
-    inputSchema: { type: 'object', properties: { id: { type: 'string' }, title: { type: 'string' }, notes: { type: 'string' }, due: { type: ['string', 'null'] }, priority: { type: 'number' }, listId: { type: ['string', 'null'] }, starred: { type: 'boolean' }, archived: { type: 'boolean' }, assignees: { type: 'array', items: { type: 'string' } }, spaceId: { type: 'string' } }, required: ['id'] },
+    description: 'Update a task by id. Any of: title, notes, due, priority, listId, starred, archived, assignees, sharedWith, personalReminders. Optional spaceId.',
+    inputSchema: { type: 'object', properties: { id: { type: 'string' }, title: { type: 'string' }, notes: { type: 'string' }, due: { type: ['string', 'null'] }, priority: { type: 'number' }, listId: { type: ['string', 'null'] }, starred: { type: 'boolean' }, archived: { type: 'boolean' }, assignees: { type: 'array', items: { type: 'string' } }, sharedWith: { type: 'array', items: { type: 'string' } }, personalReminders: { type: 'object' }, spaceId: { type: 'string' } }, required: ['id'] },
   },
   {
     name: 'complete_task',
@@ -135,6 +189,15 @@ const TOOLS = [
   },
   { name: 'list_lists', description: 'List task lists (name and id). Optional spaceId.', inputSchema: { type: 'object', properties: { spaceId: { type: 'string' } } } },
   { name: 'list_spaces', description: 'List team spaces you are a member of.', inputSchema: { type: 'object', properties: {} } },
+  { name: 'invite_member', description: 'Create an invite code for a team space. Fields: spaceId (required), role (editor/uploader/viewer).', inputSchema: { type: 'object', properties: { spaceId: { type: 'string' }, role: { type: 'string' } }, required: ['spaceId'] } },
+  { name: 'set_member_role', description: 'Change a member\'s role in a team space. Fields: spaceId, userId, role (editor/uploader/viewer).', inputSchema: { type: 'object', properties: { spaceId: { type: 'string' }, userId: { type: 'string' }, role: { type: 'string' } }, required: ['spaceId', 'userId', 'role'] } },
+  {
+    name: 'create_space',
+    description: 'Create a new team space. Fields: name (required).',
+    inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
+  },
+  { name: 'list_members', description: 'List members of a team space. Fields: spaceId (required).', inputSchema: { type: 'object', properties: { spaceId: { type: 'string' } }, required: ['spaceId'] } },
+  { name: 'delete_space', description: 'Delete a team space. Fields: spaceId (required). Only the owner can delete.', inputSchema: { type: 'object', properties: { spaceId: { type: 'string' } }, required: ['spaceId'] } },
   {
     name: 'import_drive_file',
     description: 'Attach a public Google Drive file (anyone with the link can view) to a task. Fields: taskId, url, spaceId.',
@@ -192,6 +255,8 @@ function newTaskJson(args: Json, lists: Json[]): TaskLike {
     attachments: [],
     custom: {},
     assignees: cleanNameList(args.assignees) ?? [],
+    sharedWith: cleanNameList(args.sharedWith) ?? [],
+    personalReminders: typeof args.personalReminders === 'object' && args.personalReminders !== null && !Array.isArray(args.personalReminders) ? (args.personalReminders as Record<string, number>) : {},
     activity: [],
     createdAt: now,
     completedAt: null,
@@ -200,7 +265,55 @@ function newTaskJson(args: Json, lists: Json[]): TaskLike {
 
 export async function callTool(db: D1Database, userId: string, name: string, args: Json): Promise<unknown> {
   if (name === 'list_spaces') return await listSpaces(db, userId)
+  if (name === 'create_space') {
+    await ensureSpacesSchema(db)
+    const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim().slice(0, 60) : ''
+    if (!name) throw new Error('Type a name for the team space.')
+    const json = '{"tasks":[],"lists":[]}'
+    const space = await createSpace(db, name, userId, json)
+    return space
+  }
+  if (name === 'list_members') {
+    const sid = typeof args.spaceId === 'string' ? args.spaceId : ''
+    if (!sid) throw new Error('spaceId is required.')
+    await ensureSpacesSchema(db)
+    const role = await memberRole(db, sid, userId)
+    if (!role) throw new Error('You are not a member of this team space.')
+    const members = await listMembers(db, sid)
+    return members
+  }
+  if (name === 'delete_space') {
+    const sid = typeof args.spaceId === 'string' ? args.spaceId : ''
+    if (!sid) throw new Error('spaceId is required.')
+    await ensureSpacesSchema(db)
+    const role = await memberRole(db, sid, userId)
+    if (role !== 'owner') throw new Error('Only the owner can delete a team space.')
+    await deleteSpace(db, sid)
+    return { ok: true }
+  }
   const spaceId = typeof args.spaceId === 'string' && args.spaceId ? args.spaceId : undefined
+  if (name === 'invite_member') {
+    const sid = typeof args.spaceId === 'string' ? args.spaceId : ''
+    if (!sid) throw new Error('spaceId is required.')
+    await ensureSpacesSchema(db)
+    const role = await memberRole(db, sid, userId)
+    if (role !== 'owner') throw new Error('Only the owner can invite people.')
+    const inviteRole = typeof args.role === 'string' && ['editor', 'uploader', 'viewer'].includes(args.role) ? args.role : 'editor'
+    const invite = await createInvite(db, sid, inviteRole as 'editor' | 'uploader' | 'viewer', userId)
+    return { spaceId: sid, invite }
+  }
+  if (name === 'set_member_role') {
+    const sid = typeof args.spaceId === 'string' ? args.spaceId : ''
+    const targetUserId = typeof args.userId === 'string' ? args.userId : ''
+    const newRole = typeof args.role === 'string' && ['editor', 'uploader', 'viewer'].includes(args.role) ? args.role : ''
+    if (!sid || !targetUserId || !newRole) throw new Error('spaceId, userId and role are required.')
+    await ensureSpacesSchema(db)
+    const role = await memberRole(db, sid, userId)
+    if (role !== 'owner') throw new Error('Only the owner can change roles.')
+    const changed = await setMemberRole(db, sid, targetUserId, newRole as 'editor' | 'uploader' | 'viewer')
+    if (!changed) throw new Error('Member not found, or the owner role cannot change.')
+    return { spaceId: sid, userId: targetUserId, role: newRole }
+  }
   if (name === 'import_drive_file') {
     const taskId = String(args.taskId ?? '')
     const url = String(args.url ?? '')
@@ -260,6 +373,11 @@ export async function callTool(db: D1Database, userId: string, name: string, arg
       if (typeof args.archived === 'boolean') t.archived = args.archived
       const assignees = cleanNameList(args.assignees)
       if (assignees) t.assignees = assignees
+      const sharedWith = cleanNameList(args.sharedWith)
+      if (sharedWith) t.sharedWith = sharedWith
+      if (typeof args.personalReminders === 'object' && args.personalReminders !== null && !Array.isArray(args.personalReminders)) {
+        t.personalReminders = args.personalReminders as Record<string, number>
+      }
       await target.save(target.data)
       return publicTask(t)
     }
