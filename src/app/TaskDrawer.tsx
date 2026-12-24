@@ -546,8 +546,8 @@ function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, 
           </div>
           <p className="mt-1.5 text-[12.5px] leading-snug text-muted">
             {team
-              ? `Only members of ${team.name} can see this task. Assignees should be from this team.`
-              : 'Only you can see this task. Assignee names are just labels until you add a team.'}
+              ? `Team set to ${team.name}. Assignees come from this team. To share tasks with the whole team, work inside that team space.`
+              : 'Private: only you can see this task. Assignee names do not share it.'}
           </p>
         </section>
 
