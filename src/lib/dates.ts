@@ -2,7 +2,7 @@
 // "today" stays due today whatever the time zone of the browser.
 
 export type DateBucket = 'overdue' | 'today' | 'tomorrow' | 'week' | 'later' | 'none'
-export type DateFilterId = Exclude<DateBucket, 'overdue'>
+export type DateFilterId = Exclude<DateBucket, 'overdue' | 'later'>
 
 export function matchesDateFilter(due: string | null, filter: DateFilterId | null): boolean {
   if (!filter) return true
@@ -10,15 +10,12 @@ export function matchesDateFilter(due: string | null, filter: DateFilterId | nul
   const n = daysFromToday(due)
   switch (filter) {
     case 'today':
-      return n <= 0
+      return n === 0
     case 'tomorrow':
       return n === 1
     case 'week':
       // Seven calendar days starting from today (day 0 through day 6).
       return n >= 0 && n <= 6
-    case 'later':
-      // Today or any future date.
-      return n >= 0
     case 'none':
       return false
   }

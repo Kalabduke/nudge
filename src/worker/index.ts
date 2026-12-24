@@ -3,6 +3,7 @@ import { Hono } from 'hono'
 import { cleanReminders, deviceStatus, lastTick, publicKey, runTick, saveDevice, syncUserPushReminders, takeDue, type PushReminder } from './push'
 import { readShare, saveShare } from './shares'
 import { deleteFile, deleteSpaceFiles, deleteUserFiles, ensureFilesSchema, getFileMeta, MAX_FILE_BYTES, readFileBytes, saveFile } from './files'
+import { createMcpToken, ensureMcpSchema, handleMcp, importDriveFile } from './mcp'
 import { exchangeOidcCode, oidcConfig, oidcDiscovery, pkceChallenge, verifyOidcToken } from './oidc'
 import {
   createInvite,
@@ -1096,6 +1097,61 @@ app.delete('/api/files/:id', async (c) => {
     return c.json({ ok: true }, 200, PRIVATE)
   } catch {
     return badRequest(c, 'Could not remove the file.', 500)
+  }
+})
+
+// ---- MCP and Google Drive import -----------------------------------------------------
+
+app.post('/api/mcp-token', async (c) => {
+  try {
+    await ensureSchema(c.env.DB)
+    const found = await userForToken(c.env.DB, bearer(c))
+    if (!found) return badRequest(c, 'Sign in first.', 401)
+    const token = await createMcpToken(c.env.DB, found.id, 'MCP client')
+    return c.json({ token, url: 'https://tasky-ovgbgk.freebuff.site/api/mcp' }, 201, PRIVATE)
+  } catch {
+    return badRequest(c, 'Could not create an MCP token.', 500)
+  }
+})
+
+app.post('/api/mcp', async (c) => {
+  let body: Record<string, unknown>
+  try {
+    body = (await c.req.json()) as Record<string, unknown>
+  } catch {
+    return badRequest(c, 'Bad request.')
+  }
+  try {
+    await ensureMcpSchema(c.env.DB)
+    const out = await handleMcp(c.env.DB, bearer(c), body)
+    if (out.status === 202) return c.body(null, 202)
+    return c.json(out.payload ?? {}, out.status as 200 | 401, PRIVATE)
+  } catch {
+    return badRequest(c, 'MCP request failed.', 500)
+  }
+})
+
+app.post('/api/drive/import', async (c) => {
+  try {
+    await ensureSchema(c.env.DB)
+    const found = await userForToken(c.env.DB, bearer(c))
+    if (!found) return badRequest(c, 'Sign in first.', 401)
+    let body: { url?: unknown; spaceId?: unknown }
+    try {
+      body = (await c.req.json()) as typeof body
+    } catch {
+      return badRequest(c, 'Bad request.')
+    }
+    const url = typeof body.url === 'string' ? body.url : ''
+    const spaceId = typeof body.spaceId === 'string' && body.spaceId ? body.spaceId : undefined
+    try {
+      const file = await importDriveFile(c.env.DB, found.id, url, spaceId)
+      return c.json({ file }, 201, PRIVATE)
+    } catch (e) {
+      return badRequest(c, e instanceof Error ? e.message : 'Could not import that Drive file.')
+    }
+  } catch {
+    return badRequest(c, 'Could not import that Drive file.', 500)
   }
 })
 

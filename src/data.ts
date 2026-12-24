@@ -16,7 +16,7 @@ export const STORAGE_KEY = 'tasky:v2'
 /** Round-1 key; read once and migrated into STORAGE_KEY. */
 export const LEGACY_STORAGE_KEY = 'tasky:v1'
 
-export type SmartListId = 'inbox' | 'today' | 'upcoming' | 'starred' | 'completed' | 'archived'
+export type SmartListId = 'inbox' | 'today' | 'upcoming' | 'starred' | 'mine' | 'completed' | 'archived'
 
 export type Tone = 'inbox' | 'today' | 'upcoming' | 'starred' | 'teal' | 'rose' | 'green' | 'slate'
 
@@ -66,6 +66,17 @@ export const SMART_LISTS: { id: SmartListId; name: string; tone: Tone; empty: Em
       body: 'Star a task to keep it close at hand.',
       doneTitle: 'Stars all done',
       doneBody: 'Every starred task is finished.',
+    },
+  },
+  {
+    id: 'mine',
+    name: 'My Work',
+    tone: 'teal',
+    empty: {
+      title: 'Nothing assigned to you',
+      body: 'Open a task, add your name under Assignees, and it appears here.',
+      doneTitle: 'Assigned work all done',
+      doneBody: 'Every task assigned to you is finished.',
     },
   },
   {
@@ -138,11 +149,10 @@ export const PRIORITIES: { id: Priority; label: string; short: string }[] = [
   { id: 3, label: 'High priority', short: 'High' },
 ]
 
-export const DATE_FILTERS: { id: Exclude<DateBucket, 'overdue'>; label: string }[] = [
+export const DATE_FILTERS: { id: Exclude<DateBucket, 'overdue' | 'later'>; label: string }[] = [
   { id: 'today', label: 'Today' },
   { id: 'tomorrow', label: 'Tomorrow' },
   { id: 'week', label: 'Next 7 Days' },
-  { id: 'later', label: 'Later' },
   { id: 'none', label: 'No Date' },
 ]
 

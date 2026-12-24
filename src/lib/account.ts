@@ -314,3 +314,8 @@ export async function deleteTeamSpace(spaceId: string): Promise<void> {
 export async function leaveSpace(spaceId: string): Promise<void> {
   await request(`/api/spaces/${spaceId}/leave`, { method: 'POST' })
 }
+
+/** Create a personal MCP token for AI tools. Shown once. */
+export async function createMcpToken(): Promise<{ token: string; url: string }> {
+  return await request<{ token: string; url: string }>('/api/mcp-token', { method: 'POST' })
+}

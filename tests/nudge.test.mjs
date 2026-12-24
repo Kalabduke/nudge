@@ -648,7 +648,7 @@ test('postbuild injects all client chunks into dist/client/sw.js and checkMe kee
   }
 })
 
-test('Upcoming and date filters handle Tomorrow, Next 7 Days from today, and Later (today or later)', async () => {
+test('Upcoming and date filters handle Today, Tomorrow and Next 7 Days correctly', async () => {
   const { inView, taskScheduleKey } = await loadTsModule('src/app/store.ts')
   const { addDays, bucketOf, matchesDateFilter, todayKey } = await loadTsModule('src/lib/dates.ts')
   const today = todayKey()
@@ -694,10 +694,9 @@ test('Upcoming and date filters handle Tomorrow, Next 7 Days from today, and Lat
   assert.equal(matchesDateFilter(day6, 'week'), true)
   assert.equal(matchesDateFilter(day7, 'week'), false)
 
-  assert.equal(matchesDateFilter(today, 'later'), true)
-  assert.equal(matchesDateFilter(tomorrow, 'later'), true)
-  assert.equal(matchesDateFilter(day20, 'later'), true)
-  assert.equal(matchesDateFilter(yesterday, 'later'), false)
+  assert.equal(matchesDateFilter(today, 'today'), true)
+  assert.equal(matchesDateFilter(tomorrow, 'today'), false)
+  assert.equal(matchesDateFilter(yesterday, 'today'), false)
 })
 
 test('layout preference validates and defaults to list', async () => {
@@ -1385,4 +1384,68 @@ test('team spaces: uploader role can read and add files, but cannot edit tasks',
   assert.equal((await req(`/api/files?spaceId=${id}`, { method: 'POST', headers: { ...U, 'x-file-name': 'x.txt' }, body: 'no' })).status, 403)
   assert.equal((await req('/api/spaces', { method: 'POST', headers: { ...A, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'T', json: '{}' }) })).status, 200)
   assert.equal((await req(`/api/spaces/${id}/members/u2`, { method: 'PATCH', headers: A, body: JSON.stringify({ role: 'bogus' }) })).status, 400)
+})
+
+test('MCP server: token, tools and personal tasks; Google Drive import', async () => {
+  const workerMod = await import(pathToFileURL(path.join(ROOT, 'dist/tasks/index.js')).href)
+  const worker = workerMod.default
+  const { sqlite, db } = makeD1Mock()
+  const env = { DB: db, ASSETS: { fetch: () => new Response('not found', { status: 404 }) } }
+  const req = (p, init) => worker.fetch(new Request(`https://tasky-ovgbgk.freebuff.site${p}`, init), env, { waitUntil() {} })
+  await req('/api/me')
+  const now = Date.now()
+  const hash = (t) => crypto.createHash('sha256').update(t).digest('hex')
+  const session = '1'.repeat(64)
+  sqlite.prepare('INSERT INTO users (id, provider, provider_id, name, username, photo, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run('u1', 'google', 'g1', 'Tester', null, null, now)
+  sqlite.prepare('INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)').run(hash(session), 'u1', now)
+  const S = { authorization: `Bearer ${session}`, 'content-type': 'application/json' }
+  sqlite.prepare('INSERT INTO sync_data (user_id, json, updated_at, revision) VALUES (?, ?, ?, 1)').run('u1', JSON.stringify({ tasks: [], lists: [{ id: 'l1', name: 'Work' }], tags: [], prefs: {} }), now)
+
+  assert.equal((await req('/api/mcp', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 401)
+  const made = await (await req('/api/mcp-token', { method: 'POST', headers: S })).json()
+  assert.match(made.token, /^mcp_[0-9a-f]+$/)
+  const M = { authorization: `Bearer ${made.token}`, 'content-type': 'application/json' }
+  const mcp = async (method, params) => (await req('/api/mcp', { method: 'POST', headers: M, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })).json()
+  const init = await mcp('initialize', { protocolVersion: '2025-03-26' })
+  assert.equal(init.result.serverInfo.name, 'nudge')
+  const tools = await mcp('tools/list', {})
+  assert.ok(tools.result.tools.some((t) => t.name === 'create_task'))
+  const call = async (name, args) => {
+    const r = await mcp('tools/call', { name, arguments: args })
+    return r.result.isError ? { error: r.result.content[0].text } : JSON.parse(r.result.content[0].text)
+  }
+  const created = await call('create_task', { title: 'From AI', due: '2027-01-05', listId: 'l1', assignees: ['Tester'], priority: 2 })
+  assert.equal(created.title, 'From AI')
+  const listed = await call('list_tasks', { query: 'from ai' })
+  assert.equal(listed.length, 1)
+  assert.equal(listed[0].assignees[0], 'Tester')
+  const updated = await call('update_task', { id: created.id, notes: 'changed by MCP', due: null })
+  assert.equal(updated.notes, 'changed by MCP')
+  assert.equal(updated.due, null)
+  assert.equal((await call('complete_task', { id: created.id })).done, true)
+  assert.equal((await call('delete_task', { id: created.id })).ok, true)
+  assert.equal((await call('list_tasks', {})).length, 0)
+  assert.ok((await call('list_lists', {})).some((l) => l.id === 'l1'))
+
+  // Drive import: only public Drive links, stored as a remote file.
+  const origFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    if (String(url).startsWith('https://drive.usercontent.google.com/download')) {
+      return new Response('drive bytes', { status: 200, headers: { 'content-type': 'text/plain', 'content-disposition': 'filename="notes.txt"' } })
+    }
+    return new Response('', { status: 404 })
+  }
+  try {
+    assert.equal((await req('/api/drive/import', { method: 'POST', headers: S, body: JSON.stringify({ url: 'https://example.com/file/d/abc' }) })).status, 400)
+    const imp = await req('/api/drive/import', { method: 'POST', headers: S, body: JSON.stringify({ url: 'https://drive.google.com/file/d/ABCDEFGHIJK123456/view?usp=sharing' }) })
+    assert.equal(imp.status, 201)
+    const file = (await imp.json()).file
+    assert.equal(file.name, 'notes.txt')
+    assert.equal(await (await req(`/api/files/${file.id}`, { headers: { authorization: `Bearer ${session}` } })).text(), 'drive bytes')
+    const t2 = await call('create_task', { title: 'With drive file' })
+    const attached = await call('import_drive_file', { taskId: t2.id, url: 'https://drive.google.com/file/d/ABCDEFGHIJK123456/view' })
+    assert.equal(attached.attachment.name, 'notes.txt')
+  } finally {
+    globalThis.fetch = origFetch
+  }
 })

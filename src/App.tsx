@@ -23,6 +23,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { AddTaskBar } from './app/AddTaskBar'
 import { BoardView } from './app/BoardView'
 import { CalendarView } from './app/CalendarView'
+import { TimelineView } from './app/TimelineView'
 import { LockScreen } from './app/LockScreen'
 import { JoinLanding } from './app/JoinLanding'
 import type { BackgroundProps } from './app/BackgroundPicker'
@@ -33,7 +34,7 @@ import { TagFilter } from './app/TagFilter'
 import { TaskView, groupOpen, type Empty } from './app/TaskView'
 import { DragProvider, type DropTarget } from './app/dnd'
 import { LIST_ICONS } from './app/listIcons'
-import { bucketOf, defaultsFor, dropPatch, duplicateTask, inView, isBlocked, nextDue, taskFromTemplate, taskScheduleKey, templateFromTask, uid, useTasky, type State, type Task, type TaskList, type View } from './app/store'
+import { bucketOf, defaultsFor, dropPatch, duplicateTask, inView, isBlocked, nextDue, setCurrentUserName, taskFromTemplate, taskScheduleKey, templateFromTask, uid, useTasky, type State, type Task, type TaskList, type View } from './app/store'
 import { IconButton } from './components/IconButton'
 import { IconChip } from './components/IconChip'
 import { ProgressRing } from './components/ProgressRing'
@@ -45,7 +46,7 @@ import { isOverlayOpen } from './components/useOverlay'
 import { BACKGROUND_PHOTO, COPY, DATE_FILTERS, LIST_EMPTY, SCENES, SMART_LISTS, type SceneId, type Tone } from './data'
 import { checkMe, fetchConfig, fetchRemote, getToken, isNetworkError, joinSpace, loadCachedUser, pushRemote, signOut as signOutAccount, type AccountUser, type ServerConfig, type SpaceInfo } from './lib/account'
 import { clearBackground, loadBackground, saveBackground } from './lib/background'
-import { matchesDateFilter, shortLabel, todayKey } from './lib/dates'
+import { addDays, matchesDateFilter, shortLabel, toKey, todayKey, type DateBucket } from './lib/dates'
 
 const CommandPalette = lazy(() => import('./app/CommandPalette').then((m) => ({ default: m.CommandPalette })))
 const SettingsSheet = lazy(() => import('./app/SettingsSheet').then((m) => ({ default: m.SettingsSheet })))
@@ -173,6 +174,9 @@ export function App() {
   const [toast, setToast] = useState<ToastData | null>(null)
   const [photo, setPhoto] = useState<string | null>(null)
   const [account, setAccount] = useState<AccountUser | null>(() => loadCachedUser())
+  useEffect(() => {
+    setCurrentUserName(account?.name ?? '')
+  }, [account?.name])
   const [accountConfig, setAccountConfig] = useState<ServerConfig | null>(null)
   const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error' | 'offline'>(() =>
     loadCachedUser() && typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'idle',
@@ -428,7 +432,9 @@ export function App() {
     const q = query.trim()
     const base = q ? searchTasks(state.tasks, q) : state.tasks.filter((t) => inView(t, view))
     const usedTags = new Set(base.flatMap((t) => t.tags))
-    const filtered = base.filter((t) => matchesDateFilter(taskScheduleKey(t), dateFilter) && (tagFilter.length === 0 || t.tags.some((id) => tagFilter.includes(id))))
+    const keyFor = (t: Task) =>
+      view.kind === 'smart' && view.id === 'completed' && t.completedAt ? toKey(new Date(t.completedAt)) : taskScheduleKey(t)
+    const filtered = base.filter((t) => matchesDateFilter(keyFor(t), dateFilter) && (tagFilter.length === 0 || t.tags.some((id) => tagFilter.includes(id))))
     return {
       base,
       open: filtered.filter((t) => !t.done),
@@ -1630,23 +1636,21 @@ export function App() {
                         label="View layout"
                         variant="solid"
                         clearable={false}
-                        className="max-w-[300px]"
+                        className="max-w-[380px]"
                         options={[
                           { id: 'list', label: 'List' },
                           { id: 'board', label: 'Board' },
                           { id: 'calendar', label: 'Calendar' },
+                          { id: 'timeline', label: 'Timeline' },
                         ]}
                         value={state.prefs.layout}
-                        onChange={(value) => value && actions.setPrefs({ layout: value === 'board' || value === 'calendar' ? value : 'list' })}
+                        onChange={(value) => value && actions.setPrefs({ layout: value === 'board' || value === 'calendar' || value === 'timeline' ? value : 'list' })}
                       />
                       <div className="mt-2 flex flex-wrap items-center gap-2">
                         <div className="min-w-[200px] flex-1">
                           <SegmentedControl
                             label="Filter by date"
-                            options={(!searching && view.kind === 'smart' && view.id === 'upcoming'
-                              ? DATE_FILTERS.filter((f) => f.id === 'tomorrow' || f.id === 'week')
-                              : DATE_FILTERS
-                            ).map((f) => ({ id: f.id, label: f.label }))}
+                            options={DATE_FILTERS.map((f) => ({ id: f.id, label: f.label }))}
                             value={dateFilter}
                             onChange={setDateFilter}
                           />
@@ -1742,7 +1746,25 @@ export function App() {
                           blockedIds={blockedIds}
                           onToggle={toggle}
                           onOpen={(t) => setOpenId(t.id)}
+                          onReschedule={(t, bucket) => {
+                            if (viewOnly) {
+                              notify(uploadOnly ? 'Upload only: you can add files, but not edit tasks in this space.' : 'View only: changes are not saved in this team space.')
+                              return
+                            }
+                            const base = todayKey()
+                            const due: Record<DateBucket, string | null> = {
+                              overdue: addDays(base, -1),
+                              today: base,
+                              tomorrow: addDays(base, 1),
+                              week: addDays(base, 3),
+                              later: addDays(base, 10),
+                              none: null,
+                            }
+                            actions.updateTask(t.id, { due: due[bucket] })
+                          }}
                         />
+                      ) : state.prefs.layout === 'timeline' ? (
+                        <TimelineView open={open} empty={empty} onOpen={(t) => setOpenId(t.id)} />
                       ) : state.prefs.layout === 'calendar' ? (
                         <CalendarView
                           open={open}

@@ -1,3 +1,4 @@
+import { createMcpToken } from '../lib/account'
 import { Check, Download, RefreshCw, Trash2, Upload, X } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
@@ -118,6 +119,11 @@ export function SettingsSheet({
         {account && (
           <Section title="Team spaces" note="Share one set of tasks with other people. Owners invite with a code. Editors can change tasks. Uploaders can only add files. Viewers can only read.">
             <SpacePanel state={state} account={account} activeSpace={activeSpace} onSwitchSpace={onSwitchSpace} onNotice={onNotice} />
+          </Section>
+        )}
+        {account && (
+          <Section title="AI access (MCP)" note="Connect AI apps and agents to your Nudge tasks. Create a token, then add the server URL in your AI app.">
+            <McpPanel />
           </Section>
         )}
         <Section title="App" note="Install Nudge on this device: it opens in its own window and works offline.">
@@ -260,22 +266,24 @@ function FieldManager({ state, actions }: { state: State; actions: Actions }) {
   )
 }
 
-const RULE_ACTIONS: { id: 'addTag' | 'moveList' | 'star' | 'archive'; label: string }[] = [
+const RULE_ACTIONS: { id: 'addTag' | 'moveList' | 'star' | 'archive' | 'dueToday' | 'dueTomorrow'; label: string }[] = [
   { id: 'addTag', label: 'Add tag' },
   { id: 'moveList', label: 'Move to list' },
   { id: 'star', label: 'Star' },
   { id: 'archive', label: 'Archive' },
+  { id: 'dueToday', label: 'Set due today' },
+  { id: 'dueTomorrow', label: 'Set due tomorrow' },
 ]
 
 function RuleManager({ state, actions }: { state: State; actions: Actions }) {
-  const [trigger, setTrigger] = useState<'create' | 'complete'>('complete')
-  const [action, setAction] = useState<'addTag' | 'moveList' | 'star' | 'archive'>('archive')
+  const [trigger, setTrigger] = useState<'create' | 'complete' | 'move'>('complete')
+  const [action, setAction] = useState<'addTag' | 'moveList' | 'star' | 'archive' | 'dueToday' | 'dueTomorrow'>('archive')
   const [value, setValue] = useState('')
   const rules = state.rules ?? []
   const needsValue = action === 'addTag' || action === 'moveList'
   const canAdd = !needsValue || action === 'moveList' || (action === 'addTag' && !!value)
   const describe = (r: { trigger: string; action: string; value: string }) => {
-    const when = r.trigger === 'create' ? 'When created' : 'When completed'
+    const when = r.trigger === 'create' ? 'When created' : r.trigger === 'move' ? 'When moved to another list' : 'When completed'
     const what =
       r.action === 'addTag'
         ? `add tag #${state.tags.find((t) => t.id === r.value)?.name ?? '?'}`
@@ -283,7 +291,11 @@ function RuleManager({ state, actions }: { state: State; actions: Actions }) {
           ? `move to ${r.value ? (state.lists.find((l) => l.id === r.value)?.name ?? '?') : 'Inbox'}`
           : r.action === 'star'
             ? 'star it'
-            : 'archive it'
+            : r.action === 'archive'
+              ? 'archive it'
+              : r.action === 'dueToday'
+                ? 'set due today'
+                : 'set due tomorrow'
     return `${when}: ${what}`
   }
   return (
@@ -314,11 +326,12 @@ function RuleManager({ state, actions }: { state: State; actions: Actions }) {
         <select
           aria-label="Automation trigger"
           value={trigger}
-          onChange={(e) => setTrigger(e.target.value as 'create' | 'complete')}
+          onChange={(e) => setTrigger(e.target.value as 'create' | 'complete' | 'move')}
           className="h-9 rounded-[10px] border border-line bg-field px-2 text-[13.5px] text-ink outline-none focus-visible:outline-2 focus-visible:outline-inbox"
         >
           <option value="complete">When completed</option>
           <option value="create">When created</option>
+          <option value="move">When moved to another list</option>
         </select>
         <select
           aria-label="Automation action"
@@ -1224,6 +1237,65 @@ function DataTools({
           {error}
         </p>
       )}
+    </div>
+  )
+}
+
+function McpPanel() {
+  const [token, setToken] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
+  const url = typeof location !== 'undefined' ? `${location.origin}/api/mcp` : 'https://tasky-ovgbgk.freebuff.site/api/mcp'
+  return (
+    <div className="text-[13.5px] text-ink-2">
+      <p>
+        MCP server URL: <code className="rounded bg-field px-1.5 py-0.5 text-[12.5px] break-all text-ink">{url}</code>
+      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <Button
+          size="sm"
+          variant="secondary"
+          type="button"
+          loading={busy}
+          onClick={() => {
+            setBusy(true)
+            setError(null)
+            createMcpToken()
+              .then((r) => setToken(r.token))
+              .catch((e: unknown) => setError(e instanceof Error ? e.message : 'Could not create a token.'))
+              .finally(() => setBusy(false))
+          }}
+        >
+          {token ? 'Create another token' : 'Create MCP token'}
+        </Button>
+        {token && (
+          <Button
+            size="sm"
+            variant="ghost"
+            type="button"
+            onClick={() => {
+              void navigator.clipboard?.writeText(token).then(() => {
+                setCopied(true)
+                window.setTimeout(() => setCopied(false), 1500)
+              })
+            }}
+          >
+            {copied ? 'Copied' : 'Copy token'}
+          </Button>
+        )}
+      </div>
+      {token && (
+        <input
+          readOnly
+          aria-label="MCP token"
+          value={token}
+          onFocus={(e) => e.currentTarget.select()}
+          className="mt-2 h-9 w-full rounded-[10px] border border-line bg-field px-2.5 font-mono text-[12px] text-ink outline-none"
+        />
+      )}
+      {token && <p className="mt-1 text-[12px] text-muted">Copy the token now. It is shown once. Tools: list, get, create, update, complete and delete tasks; list lists and team spaces; import a Drive file to a task.</p>}
+      {error && <p role="alert" className="mt-1 text-[12.5px] text-danger-ink">{error}</p>}
     </div>
   )
 }

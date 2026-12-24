@@ -25,8 +25,8 @@ import { RepeatPicker, repeatLabel } from './RepeatPicker'
 import { Subtasks } from './Subtasks'
 import { TagPicker } from './TagPicker'
 import { LIST_ICONS } from './listIcons'
-import { MAX_ATTACHMENT_BYTES, nextDue, uid, type CustomField, type Tag, type Task, type TaskAttachment, type TaskList } from './store'
-import { deleteAttachment, deleteRemoteAttachment, fetchAttachmentUrl, getAttachment, INLINE_ATTACHMENT_LIMIT, putAttachment, uploadAttachment } from '../lib/attachments'
+import { MAX_ATTACHMENT_BYTES, meName, nextDue, uid, type CustomField, type Tag, type Task, type TaskAttachment, type TaskList } from './store'
+import { deleteAttachment, deleteRemoteAttachment, fetchAttachmentUrl, getAttachment, importDriveAttachment, INLINE_ATTACHMENT_LIMIT, putAttachment, uploadAttachment } from '../lib/attachments'
 import { getToken } from '../lib/account'
 import { askAi, type AiMode } from '../lib/ai'
 
@@ -73,6 +73,7 @@ function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, 
   const [commentDraft, setCommentDraft] = useState('')
   const [linkDraft, setLinkDraft] = useState('')
   const [attachError, setAttachError] = useState<string | null>(null)
+  const [assigneeDraft, setAssigneeDraft] = useState('')
   const [attachBusy, setAttachBusy] = useState(false)
   const attachRef = useRef<HTMLInputElement>(null)
   const [aiBusy, setAiBusy] = useState<AiMode | null>(null)
@@ -490,7 +491,85 @@ function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, 
           </div>
         </dl>
 
+        <section className="mt-5">
+          <h3 className="text-[14px] font-semibold text-ink">Assignees</h3>
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            {task.assignees.map((name) => (
+              <span key={name} className="inline-flex items-center gap-1 rounded-full bg-inbox/12 py-0.5 pr-1 pl-2.5 text-[12.5px] font-medium text-inbox-ink">
+                {name}
+                <IconButton label={`Remove ${name}`} size="sm" onClick={() => update({ assignees: task.assignees.filter((x) => x !== name) })}>
+                  <X size={12} />
+                </IconButton>
+              </span>
+            ))}
+            <form
+              className="inline-flex items-center gap-1"
+              onSubmit={(e) => {
+                e.preventDefault()
+                const name = assigneeDraft.trim().slice(0, 40)
+                if (!name || task.assignees.includes(name) || task.assignees.length >= 10) return
+                update({ assignees: [...task.assignees, name] })
+                setAssigneeDraft('')
+              }}
+            >
+              <input
+                value={assigneeDraft}
+                onChange={(e) => setAssigneeDraft(e.target.value)}
+                placeholder="Add a name"
+                aria-label="Add assignee"
+                className="h-7 w-[110px] rounded-full border border-line bg-field px-2.5 text-[12.5px] text-ink outline-none focus-visible:outline-2 focus-visible:outline-inbox"
+              />
+              <IconButton label="Add assignee" size="sm" type="submit">
+                <Plus size={14} />
+              </IconButton>
+            </form>
+          </div>
+          <div className="mt-2 flex items-center gap-2">
+            <Button
+              size="sm"
+              variant={task.votes.includes(meName()) ? 'secondary' : 'ghost'}
+              type="button"
+              onClick={() => update({ votes: task.votes.includes(meName()) ? task.votes.filter((x) => x !== meName()) : [...task.votes, meName()] })}
+            >
+              ▲ {task.votes.includes(meName()) ? 'Voted' : 'Vote'} {task.votes.length > 0 ? `(${task.votes.length})` : ''}
+            </Button>
+            {task.votes.length > 0 && <span className="min-w-0 truncate text-[12px] text-muted">{task.votes.join(', ')}</span>}
+          </div>
+        </section>
+
         <Subtasks items={task.subtasks} onChange={(subtasks) => update({ subtasks })} />
+        {task.subtasks.length > 0 && (
+          <div className="mt-2 flex items-center gap-2">
+            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/35" aria-hidden>
+              <div
+                className="h-full rounded-full bg-inbox transition-[width]"
+                style={{ width: `${Math.round((task.subtasks.filter((s) => s.done).length / task.subtasks.length) * 100)}%` }}
+              />
+            </div>
+            <span className="shrink-0 text-[12px] text-muted tabular-nums">
+              {task.subtasks.filter((s) => s.done).length}/{task.subtasks.length} done
+            </span>
+          </div>
+        )}
+        {tasks.some((other) => other.id !== task.id && other.subtasks.length > 0) && (
+          <select
+            aria-label="Copy checklist from another task"
+            value=""
+            onChange={(e) => {
+              const src = tasks.find((x) => x.id === e.target.value)
+              if (!src || task.subtasks.length >= 100) return
+              update({ subtasks: [...task.subtasks, ...src.subtasks.map((s) => ({ id: uid(), title: s.title, done: false }))].slice(0, 100) })
+            }}
+            className="mt-2 h-8 max-w-full rounded-[10px] border border-line bg-field px-2 text-[12.5px] text-ink outline-none focus-visible:outline-2 focus-visible:outline-inbox"
+          >
+            <option value="">Copy checklist from another task…</option>
+            {tasks.filter((other) => other.id !== task.id && other.subtasks.length > 0).map((other) => (
+              <option key={other.id} value={other.id}>
+                {other.title} ({other.subtasks.length})
+              </option>
+            ))}
+          </select>
+        )}
 
         <section id="task-ai" className="mt-5">
           <h3 className="flex items-center gap-1.5 text-[14px] font-semibold text-ink">
@@ -637,6 +716,31 @@ function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, 
             <Button size="sm" variant="secondary" type="button" disabled={attachBusy} onClick={() => attachRef.current?.click()}>
               <Paperclip size={15} /> {attachBusy ? 'Uploading…' : 'Add file'}
             </Button>
+            {getToken() && (
+              <Button
+                size="sm"
+                variant="secondary"
+                type="button"
+                className="ml-1.5"
+                disabled={attachBusy}
+                onClick={() => {
+                  const url = window.prompt('Paste a Google Drive file link. Set sharing to "Anyone with the link".')
+                  if (!url) return
+                  setAttachBusy(true)
+                  importDriveAttachment(url.trim(), spaceId)
+                    .then((file) => {
+                      update({
+                        attachments: [...task.attachments, { id: file.id, name: file.name, type: file.type, data: '', size: file.size, remote: true }],
+                      })
+                      setAttachError(null)
+                    })
+                    .catch((e: unknown) => setAttachError(e instanceof Error ? e.message : 'Could not import that Drive file.'))
+                    .finally(() => setAttachBusy(false))
+                }}
+              >
+                <Download size={15} /> Drive
+              </Button>
+            )}
             <span className="ml-2 text-[12px] text-muted">
               Any file type, up to 30 MB each, 5 files.{' '}
               {getToken()

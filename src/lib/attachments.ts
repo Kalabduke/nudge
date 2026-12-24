@@ -114,3 +114,17 @@ export async function deleteRemoteAttachment(id: string): Promise<void> {
     /* ignore */
   }
 }
+
+/** Import a public Google Drive file to the account or team space as a remote attachment. */
+export async function importDriveAttachment(url: string, spaceId?: string | null): Promise<RemoteFile & { name: string; type: string }> {
+  const token = getToken()
+  if (!token) throw new Error('Sign in first.')
+  const res = await fetch(apiUrl('/api/drive/import'), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ url, spaceId: spaceId ?? undefined }),
+  })
+  const body = (await res.json().catch(() => ({}))) as { file?: RemoteFile & { name: string; type: string }; error?: string }
+  if (!res.ok || !body.file?.id) throw new Error(typeof body.error === 'string' ? body.error : 'Could not import that Drive file.')
+  return body.file
+}

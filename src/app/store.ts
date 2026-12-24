@@ -30,8 +30,8 @@ export const MAX_ATTACHMENT_BYTES = 30 * 1024 * 1024
 export type CustomFieldType = 'text' | 'number' | 'date' | 'checkbox'
 export type CustomField = { id: string; name: string; type: CustomFieldType }
 export type CustomValue = string | number | boolean
-export type RuleTrigger = 'create' | 'complete'
-export type RuleAction = 'addTag' | 'moveList' | 'star' | 'archive'
+export type RuleTrigger = 'create' | 'complete' | 'move'
+export type RuleAction = 'addTag' | 'moveList' | 'star' | 'archive' | 'dueToday' | 'dueTomorrow'
 /** A simple automation: when a task is created or completed, change it. */
 export type Rule = { id: string; trigger: RuleTrigger; action: RuleAction; value: string }
 const FIELD_TYPES: CustomFieldType[] = ['text', 'number', 'date', 'checkbox']
@@ -73,6 +73,10 @@ export type Task = {
   attachments: TaskAttachment[]
   /** Values for custom fields, keyed by field id. */
   custom: Record<string, CustomValue>
+  /** Names of people assigned to the task. */
+  assignees: string[]
+  /** Names of people who voted for the task. */
+  votes: string[]
   /** Recent changes to the task, newest last. */
   activity: TaskActivity[]
   createdAt: number
@@ -100,7 +104,7 @@ export type AccentChoice =
 export type CalendarChoice = 'gregory' | 'ethiopic'
 export type ThemeChoice = 'light' | 'dark' | 'system'
 export type TaskSort = 'smart' | 'priority' | 'title'
-export type TaskLayout = 'list' | 'board' | 'calendar'
+export type TaskLayout = 'list' | 'board' | 'calendar' | 'timeline'
 
 export type Prefs = {
   scene: SceneId
@@ -208,6 +212,8 @@ export function newTask(title: string, defaults: Partial<Task> = {}): Task {
     archived: false,
     attachments: [],
     custom: {},
+    assignees: [],
+    votes: [],
     activity: [],
     createdAt: now,
     completedAt: null,
@@ -272,6 +278,8 @@ function normalizeTask(raw: unknown, i: number): Task | null {
           .map((x) => ({ id: str(x.id) || uid(), text: str(x.text).trim().slice(0, 500), at: num(x.at, Date.now()) }))
       : [],
     archived: t.archived === true,
+    assignees: Array.isArray(t.assignees) ? [...new Set(t.assignees.filter((x): x is string => typeof x === 'string').map((x) => x.trim().slice(0, 40)).filter(Boolean))].slice(0, 10) : [],
+    votes: Array.isArray(t.votes) ? [...new Set(t.votes.filter((x): x is string => typeof x === 'string').map((x) => x.trim().slice(0, 40)).filter(Boolean))].slice(0, 100) : [],
     custom: t.custom && typeof t.custom === 'object' && !Array.isArray(t.custom) ? (t.custom as Record<string, CustomValue>) : {},
     activity: Array.isArray(t.activity)
       ? t.activity
@@ -425,7 +433,7 @@ export function normalizeState(raw: unknown): State {
       calendar: prefs.calendar === 'ethiopic' ? 'ethiopic' : 'gregory',
       theme: prefs.theme === 'light' || prefs.theme === 'dark' ? prefs.theme : 'system',
       sort: prefs.sort === 'priority' || prefs.sort === 'title' ? prefs.sort : 'smart',
-      layout: prefs.layout === 'board' || prefs.layout === 'calendar' ? prefs.layout : 'list',
+      layout: prefs.layout === 'board' || prefs.layout === 'calendar' || prefs.layout === 'timeline' ? prefs.layout : 'list',
       retentionDays: prefs.retentionDays === 7 || prefs.retentionDays === 30 || prefs.retentionDays === 90 ? prefs.retentionDays : 0,
     },
     ...(fired.length ? { fired } : {}),
@@ -475,6 +483,10 @@ export function applyRules(rules: Rule[], task: Task, trigger: RuleTrigger, stat
       out = { ...out, starred: true }
     } else if (r.action === 'archive') {
       out = { ...out, archived: true }
+    } else if (r.action === 'dueToday') {
+      out = { ...out, due: todayKey() }
+    } else if (r.action === 'dueTomorrow') {
+      out = { ...out, due: addDays(todayKey(), 1) }
     }
   }
   return out
@@ -516,7 +528,10 @@ function reducer(state: State, action: Action): State {
         tasks: state.tasks.map((t) => {
           if (t.id !== action.id) return t
           const text = activityText(t, action.patch)
-          const next = { ...t, ...action.patch }
+          let next = { ...t, ...action.patch }
+          if (action.patch.listId !== undefined && action.patch.listId !== t.listId) {
+            next = applyRules(state.rules ?? [], next, 'move', state)
+          }
           if (!text) return next
           return { ...next, activity: [...t.activity, { id: uid(), text, at: Date.now() }].slice(-50) }
         }),
@@ -690,6 +705,15 @@ export function taskScheduleKey(task: Pick<Task, 'due' | 'remindAt'>): string | 
   return task.due ?? (task.remindAt !== null ? toKey(new Date(task.remindAt)) : null)
 }
 
+/** Name used for "my" views when the user is not signed in. */
+export let currentUserName = ''
+export function setCurrentUserName(name: string): void {
+  currentUserName = name.trim()
+}
+export function meName(): string {
+  return currentUserName || 'Me'
+}
+
 /** Does `task` belong in `view`, ignoring completion? */
 export function inView(task: Task, view: View): boolean {
   const isArchiveView = view.kind === 'smart' && view.id === 'archived'
@@ -706,6 +730,8 @@ export function inView(task: Task, view: View): boolean {
       return due !== null && daysFromToday(due) >= 0
     case 'starred':
       return task.starred
+    case 'mine':
+      return task.assignees.some((a) => a.toLowerCase() === meName().toLowerCase())
     case 'completed':
       return task.done
     case 'archived':
@@ -803,6 +829,8 @@ export function dropPatch(task: Task, view: View): Partial<Task> | 'complete' | 
       return task.due && daysFromToday(task.due) > 0 ? null : { due: addDays(todayKey(), 1) }
     case 'starred':
       return task.starred ? null : { starred: true }
+    case 'mine':
+      return null
     case 'completed':
       return task.done ? null : 'complete'
     case 'archived':
@@ -900,6 +928,8 @@ export function duplicateTask(task: Task): Partial<Task> {
     links: [...task.links],
     blockedBy: [...task.blockedBy],
     custom: { ...task.custom },
+    assignees: [...task.assignees],
+    votes: [],
     archived: false,
   }
 }
