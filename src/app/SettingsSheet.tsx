@@ -1,5 +1,5 @@
 import { createMcpToken } from '../lib/account'
-import { Check, Download, RefreshCw, Trash2, Upload, X } from 'lucide-react'
+import { Check, Download, RefreshCw, Trash2, Upload, X , ChevronDown } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { Button } from '../components/Button'
@@ -104,7 +104,7 @@ export function SettingsSheet({
       </header>
       <div className="flex-1 overflow-y-auto px-5 pb-8">
         {/* Always shown: when no provider is set up, the panel says so. */}
-        <Section title="Account" note="Sign in to keep your tasks on all your devices.">
+        <Section title="Account" open note="Sign in to keep your tasks on all your devices.">
           <AccountPanel
             user={account}
             config={accountConfig}
@@ -1057,12 +1057,25 @@ function Group({ title }: { title: string }) {
   )
 }
 
-function Section({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
+function Section({ title, note, children, open = false }: { title: string; note?: string; children: ReactNode; open?: boolean }) {
+  const [shown, setShown] = useState(open)
   return (
-    <section className="mt-5">
-      <h3 className="text-[14px] font-semibold text-ink">{title}</h3>
-      {note && <p className="mt-0.5 text-[13px] leading-snug text-muted">{note}</p>}
-      <div className="mt-2.5">{children}</div>
+    <section className="border-b border-line">
+      <button
+        type="button"
+        aria-expanded={shown}
+        onClick={() => setShown((v) => !v)}
+        className="flex w-full items-center gap-2 py-3.5 text-left"
+      >
+        <span className="min-w-0 flex-1 text-[14.5px] font-semibold text-ink">{title}</span>
+        <ChevronDown size={16} className={`shrink-0 text-muted transition-transform ${shown ? 'rotate-180' : ''}`} aria-hidden />
+      </button>
+      {shown && (
+        <div className="pb-4">
+          {note && <p className="mb-2.5 text-[13px] leading-snug text-muted">{note}</p>}
+          {children}
+        </div>
+      )}
     </section>
   )
 }

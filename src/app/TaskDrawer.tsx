@@ -27,7 +27,7 @@ import { TagPicker } from './TagPicker'
 import { LIST_ICONS } from './listIcons'
 import { MAX_ATTACHMENT_BYTES, meName, nextDue, uid, type CustomField, type Tag, type Task, type TaskAttachment, type TaskList } from './store'
 import { deleteAttachment, deleteRemoteAttachment, fetchAttachmentUrl, getAttachment, importDriveAttachment, INLINE_ATTACHMENT_LIMIT, putAttachment, uploadAttachment } from '../lib/attachments'
-import { getToken } from '../lib/account'
+import { fetchSpaceMembers, fetchSpaces, getToken, type SpaceInfo } from '../lib/account'
 import { askAi, type AiMode } from '../lib/ai'
 
 type Props = {
@@ -74,6 +74,36 @@ function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, 
   const [linkDraft, setLinkDraft] = useState('')
   const [attachError, setAttachError] = useState<string | null>(null)
   const [assigneeDraft, setAssigneeDraft] = useState('')
+  const [spaces, setSpaces] = useState<SpaceInfo[]>([])
+  const [people, setPeople] = useState<string[]>([])
+  useEffect(() => {
+    if (!getToken()) return
+    let alive = true
+    fetchSpaces().then((list) => alive && setSpaces(list)).catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [])
+  // Assignees come from the chosen team. With no team, names come from every team.
+  useEffect(() => {
+    if (!getToken()) return
+    let alive = true
+    const load = async () => {
+      try {
+        const ids = task.teamId ? [task.teamId] : spaces.map((s) => s.id)
+        const lists = await Promise.all(ids.map((id) => fetchSpaceMembers(id).catch(() => [])))
+        const names = [...new Set(lists.flat().map((m) => m.name).filter(Boolean))]
+        if (alive) setPeople(names)
+      } catch {
+        if (alive) setPeople([])
+      }
+    }
+    void load()
+    return () => {
+      alive = false
+    }
+  }, [task.teamId, spaces])
+  const team = spaces.find((s) => s.id === task.teamId) ?? null
   const [attachBusy, setAttachBusy] = useState(false)
   const attachRef = useRef<HTMLInputElement>(null)
   const [aiBusy, setAiBusy] = useState<AiMode | null>(null)
@@ -492,6 +522,36 @@ function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, 
         </dl>
 
         <section className="mt-5">
+          <h3 className="text-[14px] font-semibold text-ink">Team</h3>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <select
+              value={task.teamId ?? ''}
+              onChange={(e) => {
+                const id = e.target.value || null
+                const nextTeam = spaces.find((s) => s.id === id) ?? null
+                update({ teamId: id, ...(nextTeam ? { assignees: [] } : {}) })
+                if (!nextTeam) return
+              }}
+              aria-label="Team that can see this task"
+              className="h-9 max-w-full rounded-[10px] border border-line bg-field px-2.5 text-[13.5px] font-medium text-ink outline-none focus-visible:outline-2 focus-visible:outline-inbox"
+            >
+              <option value="">Only me</option>
+              {spaces.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+            {team && <span className="rounded-full bg-inbox/12 px-2 py-0.5 text-[12px] font-medium text-inbox-ink capitalize">{team.role}</span>}
+          </div>
+          <p className="mt-1.5 text-[12.5px] leading-snug text-muted">
+            {team
+              ? `Only members of ${team.name} can see this task. Assignees should be from this team.`
+              : 'Only you can see this task. Assignee names are just labels until you add a team.'}
+          </p>
+        </section>
+
+        <section className="mt-5">
           <h3 className="text-[14px] font-semibold text-ink">Assignees</h3>
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             {task.assignees.map((name) => (
@@ -515,10 +575,18 @@ function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, 
               <input
                 value={assigneeDraft}
                 onChange={(e) => setAssigneeDraft(e.target.value)}
-                placeholder="Add a name"
+                placeholder={team ? 'Add a teammate' : 'Add a name'}
                 aria-label="Add assignee"
-                className="h-7 w-[110px] rounded-full border border-line bg-field px-2.5 text-[12.5px] text-ink outline-none focus-visible:outline-2 focus-visible:outline-inbox"
+                list="assignee-people"
+                className="h-7 w-[130px] rounded-full border border-line bg-field px-2.5 text-[12.5px] text-ink outline-none focus-visible:outline-2 focus-visible:outline-inbox"
               />
+              <datalist id="assignee-people">
+                {people
+                  .filter((name) => !task.assignees.includes(name))
+                  .map((name) => (
+                    <option key={name} value={name} />
+                  ))}
+              </datalist>
               <IconButton label="Add assignee" size="sm" type="submit">
                 <Plus size={14} />
               </IconButton>

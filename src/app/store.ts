@@ -73,6 +73,8 @@ export type Task = {
   attachments: TaskAttachment[]
   /** Values for custom fields, keyed by field id. */
   custom: Record<string, CustomValue>
+  /** Team space that can see this task, or null for a private task. */
+  teamId: string | null
   /** Names of people assigned to the task. */
   assignees: string[]
   /** Names of people who voted for the task. */
@@ -212,6 +214,7 @@ export function newTask(title: string, defaults: Partial<Task> = {}): Task {
     archived: false,
     attachments: [],
     custom: {},
+    teamId: null,
     assignees: [],
     votes: [],
     activity: [],
@@ -278,6 +281,7 @@ function normalizeTask(raw: unknown, i: number): Task | null {
           .map((x) => ({ id: str(x.id) || uid(), text: str(x.text).trim().slice(0, 500), at: num(x.at, Date.now()) }))
       : [],
     archived: t.archived === true,
+    teamId: typeof t.teamId === 'string' && t.teamId ? t.teamId : null,
     assignees: Array.isArray(t.assignees) ? [...new Set(t.assignees.filter((x): x is string => typeof x === 'string').map((x) => x.trim().slice(0, 40)).filter(Boolean))].slice(0, 10) : [],
     votes: Array.isArray(t.votes) ? [...new Set(t.votes.filter((x): x is string => typeof x === 'string').map((x) => x.trim().slice(0, 40)).filter(Boolean))].slice(0, 100) : [],
     custom: t.custom && typeof t.custom === 'object' && !Array.isArray(t.custom) ? (t.custom as Record<string, CustomValue>) : {},
@@ -928,6 +932,7 @@ export function duplicateTask(task: Task): Partial<Task> {
     links: [...task.links],
     blockedBy: [...task.blockedBy],
     custom: { ...task.custom },
+    teamId: task.teamId,
     assignees: [...task.assignees],
     votes: [],
     archived: false,

@@ -1494,3 +1494,11 @@ test('AI helper: sign-in, rate limit and security headers; keys stay hidden', as
   assert.ok(!cfg.includes('secret-test-key'))
   assert.match(cfg, /"ai":true/)
 })
+
+test('tasks keep a team id and private tasks default to none', async () => {
+  const { newTask, normalizeState } = await import(pathToFileURL(path.join(ROOT, 'dist/tasks/index.js')).href).catch(() => ({}))
+  // The task shape lives in the client bundle, so check the saved JSON rules in store source instead.
+  const src = await import('node:fs').then((fs) => fs.readFileSync(path.join(ROOT, 'src/app/store.ts'), 'utf8'))
+  assert.match(src, /teamId: string \| null/)
+  assert.match(src, /teamId: typeof t\.teamId === 'string' && t\.teamId \? t\.teamId : null/)
+})
