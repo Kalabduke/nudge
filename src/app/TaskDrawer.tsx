@@ -51,6 +51,8 @@ type Props = {
   canEditTask?: boolean
   /** Can accept or decline suggested changes. */
   canApprove?: boolean
+  /** Is the current user the owner of this team space. */
+  isOwner?: boolean
 }
 
 const created = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
@@ -71,7 +73,7 @@ export function TaskDrawer({ task, ...rest }: Props) {
 
 type Picking = 'date' | 'list' | 'blocked' | 'repeat' | 'tags' | 'remind' | null
 
-function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, onToggle, onRemove, onCreateTag, onSaveTemplate, onDuplicate, spaceId = null, onTeamChange, canEditTask = true, canApprove = true }: Props & { task: Task }) {
+function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, onToggle, onRemove, onCreateTag, onSaveTemplate, onDuplicate, spaceId = null, onTeamChange, canEditTask = true, canApprove = true, isOwner = true }: Props & { task: Task }) {
   const [title, setTitle] = useState(task.title)
   const [savedTpl, setSavedTpl] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -344,7 +346,7 @@ function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, 
 
         <dl className="mt-5 divide-y divide-line rounded-[16px] border border-line">
           <Field label="Due">
-            <FieldButton ref={refs.date} onClick={() => toggle('date')} expanded={picking === 'date'}>
+            <FieldButton ref={refs.date} onClick={() => toggle('date')} expanded={picking === 'date'} disabled={!isOwner}>
               {task.due ? (
                 <>
                   <DueBadge due={task.due} done={task.done} />
@@ -360,7 +362,12 @@ function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, 
               <DatePicker
                 value={task.due}
                 onChange={(v) => {
-                  update({ due: v, ...(v ? {} : { repeat: null }) })
+                  if (isOwner) {
+                    update({ due: v, ...(v ? {} : { repeat: null }) })
+                  } else if (canEditTask) {
+                    // Editor: create a suggestion
+                    update({ suggestions: [...(task.suggestions ?? []), { id: uid(), author: meName(), title: task.title, notes: task.notes, due: v, createdAt: Date.now() }] })
+                  }
                   setPicking(null)
                 }}
               />
@@ -368,7 +375,7 @@ function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, 
           </Field>
 
           <Field label="Repeat">
-            <FieldButton ref={refs.repeat} onClick={() => toggle('repeat')} expanded={picking === 'repeat'}>
+            <FieldButton ref={refs.repeat} onClick={() => toggle('repeat')} expanded={picking === 'repeat'} disabled={!isOwner}>
               <Repeat2 size={15} className={task.repeat ? 'text-upcoming' : 'text-muted'} aria-hidden />
               <span className={task.repeat ? 'text-ink' : 'text-muted'}>{task.repeat ? repeatLabel(task.repeat) : 'Never'}</span>
               <ChevronDown size={15} className="text-muted" aria-hidden />
@@ -393,22 +400,32 @@ function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, 
 
           <Field label="Remind">
             <FieldButton ref={refs.remind} onClick={() => toggle('remind')} expanded={picking === 'remind'}>
-              {task.remindAt ? (
+              {(isOwner ? task.remindAt : (task.personalReminders?.[meName()] ?? null)) ? (
                 <Bell size={15} className="text-today" aria-hidden />
               ) : (
                 <BellOff size={15} className="text-muted" aria-hidden />
               )}
-              <span className={task.remindAt ? 'text-ink' : 'text-muted'}>
-                {task.remindAt ? reminderLabel(task.remindAt) : 'No reminder'}
+              <span className={(isOwner ? task.remindAt : (task.personalReminders?.[meName()] ?? null)) ? 'text-ink' : 'text-muted'}>
+                {(isOwner ? task.remindAt : (task.personalReminders?.[meName()] ?? null))
+                  ? reminderLabel(isOwner ? task.remindAt! : (task.personalReminders?.[meName()] ?? 0))
+                  : 'No reminder'}
               </span>
               <ChevronDown size={15} className="text-muted" aria-hidden />
             </FieldButton>
             <Popover open={picking === 'remind'} onClose={() => setPicking(null)} anchorRef={refs.remind} width={280} label="Reminder">
               <ReminderPicker
-                value={task.remindAt}
+                value={isOwner ? task.remindAt : (task.personalReminders?.[meName()] ?? null)}
                 due={task.due}
                 onChange={(v) => {
-                  update({ remindAt: v })
+                  if (isOwner) {
+                    update({ remindAt: v })
+                  } else {
+                    // Personal reminder: only this user sees it.
+                    const next = { ...(task.personalReminders ?? {}) }
+                    if (v === null) delete next[meName()]
+                    else next[meName()] = v
+                    update({ personalReminders: next })
+                  }
                   setPicking(null)
                 }}
               />
@@ -421,7 +438,14 @@ function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, 
               clearable={false}
               label="Priority"
               value={task.priority}
-              onChange={(p) => p !== null && update({ priority: p as Priority })}
+              onChange={(p) => {
+                if (isOwner) update({ priority: p as Priority })
+                else if (!canEditTask) return
+                else {
+                  // Editor: create a suggestion instead of applying directly
+                  update({ suggestions: [...(task.suggestions ?? []), { id: uid(), author: meName(), title: task.title, notes: task.notes, priority: p as Priority, createdAt: Date.now() }] })
+                }
+              }}
               className="w-[236px] max-w-full"
               options={PRIORITIES.map((p) => ({
                 id: p.id,
@@ -539,11 +563,17 @@ function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, 
               onChange={(e) => {
                 const id = e.target.value || null
                 const nextTeam = spaces.find((s) => s.id === id) ?? null
-                if (onTeamChange) onTeamChange(task.id, id)
-                else update({ teamId: id, ...(nextTeam ? { assignees: [] } : {}) })
+                if (isOwner) {
+                  if (onTeamChange) onTeamChange(task.id, id)
+                  else update({ teamId: id, ...(nextTeam ? { assignees: [] } : {}) })
+                } else if (canEditTask) {
+                  // Editor: create a suggestion
+                  update({ suggestions: [...(task.suggestions ?? []), { id: uid(), author: meName(), title: task.title, notes: task.notes, teamId: id, createdAt: Date.now() }] })
+                }
               }}
+              disabled={!isOwner && !canEditTask}
               aria-label="Team that can see this task"
-              className="h-9 max-w-full rounded-[10px] border border-line bg-field px-2.5 text-[13.5px] font-medium text-ink outline-none focus-visible:outline-2 focus-visible:outline-inbox"
+              className="h-9 max-w-full rounded-[10px] border border-line bg-field px-2.5 text-[13.5px] font-medium text-ink outline-none focus-visible:outline-2 focus-visible:outline-inbox disabled:opacity-50"
             >
               <option value="">Only me</option>
               {spaces.map((s) => (
@@ -561,59 +591,94 @@ function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, 
           </p>
         </section>
 
-        <section className="mt-5">
-          <h3 className="text-[14px] font-semibold text-ink">Assignees</h3>
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
-            {task.assignees.map((name) => (
-              <span key={name} className="inline-flex items-center gap-1 rounded-full bg-inbox/12 py-0.5 pr-1 pl-2.5 text-[12.5px] font-medium text-inbox-ink">
-                {name}
-                <IconButton label={`Remove ${name}`} size="sm" onClick={() => update({ assignees: task.assignees.filter((x) => x !== name) })}>
-                  <X size={12} />
+        {isOwner ? (
+          <section className="mt-5">
+            <h3 className="text-[14px] font-semibold text-ink">Assignees</h3>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              {task.assignees.map((name) => (
+                <span key={name} className="inline-flex items-center gap-1 rounded-full bg-inbox/12 py-0.5 pr-1 pl-2.5 text-[12.5px] font-medium text-inbox-ink">
+                  {name}
+                  <IconButton label={`Remove ${name}`} size="sm" onClick={() => update({ assignees: task.assignees.filter((x) => x !== name) })}>
+                    <X size={12} />
+                  </IconButton>
+                </span>
+              ))}
+              <form
+                className="inline-flex items-center gap-1"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  const name = assigneeDraft.trim().slice(0, 40)
+                  if (!name || task.assignees.includes(name) || task.assignees.length >= 10) return
+                  update({ assignees: [...task.assignees, name] })
+                  setAssigneeDraft('')
+                }}
+              >
+                <input
+                  value={assigneeDraft}
+                  onChange={(e) => setAssigneeDraft(e.target.value)}
+                  placeholder={team ? 'Add a teammate' : 'Add a name'}
+                  aria-label="Add assignee"
+                  list="assignee-people"
+                  className="h-7 w-[130px] rounded-full border border-line bg-field px-2.5 text-[12.5px] text-ink outline-none focus-visible:outline-2 focus-visible:outline-inbox"
+                />
+                <datalist id="assignee-people">
+                  {people
+                    .filter((name) => !task.assignees.includes(name))
+                    .map((name) => (
+                      <option key={name} value={name} />
+                    ))}
+                </datalist>
+                <IconButton label="Add assignee" size="sm" type="submit">
+                  <Plus size={14} />
                 </IconButton>
-              </span>
-            ))}
-            <form
-              className="inline-flex items-center gap-1"
-              onSubmit={(e) => {
-                e.preventDefault()
-                const name = assigneeDraft.trim().slice(0, 40)
-                if (!name || task.assignees.includes(name) || task.assignees.length >= 10) return
-                update({ assignees: [...task.assignees, name] })
-                setAssigneeDraft('')
-              }}
-            >
-              <input
-                value={assigneeDraft}
-                onChange={(e) => setAssigneeDraft(e.target.value)}
-                placeholder={team ? 'Add a teammate' : 'Add a name'}
-                aria-label="Add assignee"
-                list="assignee-people"
-                className="h-7 w-[130px] rounded-full border border-line bg-field px-2.5 text-[12.5px] text-ink outline-none focus-visible:outline-2 focus-visible:outline-inbox"
-              />
-              <datalist id="assignee-people">
-                {people
-                  .filter((name) => !task.assignees.includes(name))
-                  .map((name) => (
-                    <option key={name} value={name} />
-                  ))}
-              </datalist>
-              <IconButton label="Add assignee" size="sm" type="submit">
-                <Plus size={14} />
-              </IconButton>
-            </form>
+              </form>
+            </div>
+          </section>
+        ) : (
+          <div className="mt-5">
+            <span className="text-[12px] text-muted">{task.assignees.length > 0 ? `Assigned to ${task.assignees.join(', ')}` : 'No assignee'}</span>
           </div>
-          <div className="mt-2 flex items-center gap-2">
-            <Button
-              size="sm"
-              variant={task.votes.includes(meName()) ? 'secondary' : 'ghost'}
-              type="button"
-              onClick={() => update({ votes: task.votes.includes(meName()) ? task.votes.filter((x) => x !== meName()) : [...task.votes, meName()] })}
-            >
-              ▲ {task.votes.includes(meName()) ? 'Voted' : 'Vote'} {task.votes.length > 0 ? `(${task.votes.length})` : ''}
-            </Button>
-            {task.votes.length > 0 && <span className="min-w-0 truncate text-[12px] text-muted">{task.votes.join(', ')}</span>}
-          </div>
-        </section>
+        )}
+
+        {isOwner && (
+          <section className="mt-5">
+            <h3 className="text-[14px] font-semibold text-ink">Shared with</h3>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              {task.sharedWith.map((name) => (
+                <span key={name} className="inline-flex items-center gap-1 rounded-full bg-inbox/12 py-0.5 pr-1 pl-2.5 text-[12.5px] font-medium text-inbox-ink">
+                  {name}
+                  <IconButton label={`Remove ${name}`} size="sm" onClick={() => update({ sharedWith: task.sharedWith.filter((x) => x !== name) })}>
+                    <X size={12} />
+                  </IconButton>
+                </span>
+              ))}
+              <form
+                className="inline-flex items-center gap-1"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  const name = assigneeDraft.trim().slice(0, 40)
+                  if (!name || task.sharedWith.includes(name) || task.sharedWith.length >= 50) return
+                  update({ sharedWith: [...task.sharedWith, name] })
+                  setAssigneeDraft('')
+                }}
+              >
+                <input
+                  value={assigneeDraft}
+                  onChange={(e) => setAssigneeDraft(e.target.value)}
+                  placeholder="Add a person"
+                  aria-label="Share with"
+                  className="h-7 w-[130px] rounded-full border border-line bg-field px-2.5 text-[12.5px] text-ink outline-none focus-visible:outline-2 focus-visible:outline-inbox"
+                />
+                <IconButton label="Share with person" size="sm" type="submit">
+                  <Plus size={14} />
+                </IconButton>
+              </form>
+            </div>
+            <p className="mt-1.5 text-[12.5px] leading-snug text-muted">
+              Shared users can view this task. Their edits need your approval.
+            </p>
+          </section>
+        )}
 
         <Subtasks items={task.subtasks} onChange={(subtasks) => update({ subtasks })} />
         {task.subtasks.length > 0 && (
@@ -771,6 +836,7 @@ function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, 
                   key={a.id}
                   attachment={a}
                   onRemove={() => {
+                    if (!isOwner) return
                     if (a.remote) void deleteRemoteAttachment(a.id)
                     else void deleteAttachment(a.id)
                     update({ attachments: task.attachments.filter((x) => x.id !== a.id) })
@@ -791,7 +857,7 @@ function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, 
                 e.currentTarget.value = ''
               }}
             />
-            <Button size="sm" variant="secondary" type="button" disabled={attachBusy} onClick={() => attachRef.current?.click()}>
+            <Button size="sm" variant="secondary" type="button" disabled={attachBusy || !canEditTask} onClick={() => attachRef.current?.click()}>
               <Paperclip size={15} /> {attachBusy ? 'Uploading…' : 'Add file'}
             </Button>
             {getToken() && (
@@ -895,9 +961,23 @@ function DrawerBody({ task, tasks, lists, tags, fields = [], onClose, onUpdate, 
                   <p className="text-[12px] font-medium text-muted">From {sug.author}</p>
                   {sug.title && sug.title !== task.title && <p className="mt-1 text-[13px] text-ink">Title: {sug.title}</p>}
                   {sug.notes && sug.notes !== task.notes && <p className="mt-1 whitespace-pre-wrap text-[13px] text-ink">{sug.notes}</p>}
+                  {sug.priority && sug.priority !== task.priority && <p className="mt-1 text-[13px] text-ink">Priority: {sug.priority}</p>}
+                  {sug.due !== undefined && sug.due !== task.due && <p className="mt-1 text-[13px] text-ink">Due: {sug.due ?? 'none'}</p>}
+                  {sug.repeat !== undefined && sug.repeat !== task.repeat && <p className="mt-1 text-[13px] text-ink">Repeat: {sug.repeat ? String(sug.repeat) : 'none'}</p>}
+                  {sug.teamId !== undefined && sug.teamId !== task.teamId && <p className="mt-1 text-[13px] text-ink">Team: {sug.teamId ?? 'private'}</p>}
                   {canApprove && (
                     <div className="mt-2 flex gap-2">
-                      <Button size="sm" onClick={() => update({ title: sug.title || task.title, notes: sug.notes || task.notes, suggestions: (task.suggestions ?? []).filter((x) => x.id !== sug.id) })}>Accept</Button>
+                      <Button size="sm" onClick={() => update({
+                        title: sug.title || task.title,
+                        notes: sug.notes || task.notes,
+                        ...(sug.priority ? { priority: sug.priority as any } : {}),
+                        ...(sug.due !== undefined ? { due: sug.due } : {}),
+                        ...(sug.repeat !== undefined ? { repeat: sug.repeat } : {}),
+                        ...(sug.teamId !== undefined ? { teamId: sug.teamId } : {}),
+                        ...(sug.assignees ? { assignees: sug.assignees } : {}),
+                        ...(sug.sharedWith ? { sharedWith: sug.sharedWith } : {}),
+                        suggestions: (task.suggestions ?? []).filter((x) => x.id !== sug.id)
+                      })}>Accept</Button>
                       <Button size="sm" variant="ghost" onClick={() => update({ suggestions: (task.suggestions ?? []).filter((x) => x.id !== sug.id) })}>Decline</Button>
                     </div>
                   )}
@@ -1294,11 +1374,13 @@ const FieldButton = ({
   ref,
   onClick,
   expanded,
+  disabled,
   children,
 }: {
   ref: Ref<HTMLButtonElement>
   onClick: () => void
   expanded: boolean
+  disabled?: boolean
   children: ReactNode
 }) => (
   <button
@@ -1306,7 +1388,8 @@ const FieldButton = ({
     type="button"
     onClick={onClick}
     aria-expanded={expanded}
-    className="hit-40 flex h-9 min-w-0 items-center gap-2 rounded-[10px] px-2.5 text-[14px] font-medium transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-inbox"
+    disabled={disabled}
+    className="hit-40 flex h-9 min-w-0 items-center gap-2 rounded-[10px] px-2.5 text-[14px] font-medium transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-inbox disabled:opacity-50 disabled:cursor-not-allowed"
   >
     {children}
   </button>

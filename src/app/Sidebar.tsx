@@ -18,6 +18,7 @@ import {
   Share2,
   Star,
   Trash2,
+  Users,
   type LucideIcon,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
@@ -46,6 +47,7 @@ export const SMART_ICONS: Record<SmartListId, LucideIcon> = {
   mine: UserCheck,
   completed: CircleCheckBig,
   archived: Archive,
+  shared: Users,
 }
 
 type Props = {

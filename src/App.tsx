@@ -34,7 +34,7 @@ import { TagFilter } from './app/TagFilter'
 import { TaskView, groupOpen, type Empty } from './app/TaskView'
 import { DragProvider, type DropTarget } from './app/dnd'
 import { LIST_ICONS } from './app/listIcons'
-import { bucketOf, defaultsFor, dropPatch, duplicateTask, inView, isBlocked, nextDue, setCurrentUserName, taskFromTemplate, taskScheduleKey, templateFromTask, uid, useTasky, type State, type Task, type TaskList, type View } from './app/store'
+import { bucketOf, canSeeTask, defaultsFor, dropPatch, duplicateTask, inView, isBlocked, nextDue, setCurrentUserName, taskFromTemplate, taskScheduleKey, templateFromTask, uid, useTasky, type State, type Task, type TaskList, type View } from './app/store'
 import { IconButton } from './components/IconButton'
 import { IconChip } from './components/IconChip'
 import { ProgressRing } from './components/ProgressRing'
@@ -135,7 +135,7 @@ function useIsNarrow() {
 /** Left to right order of the sidebar entries, so a view change can slide the right way. */
 function viewRank(view: View, lists: TaskList[]): number {
   if (view.kind === 'list') return 10 + lists.findIndex((l) => l.id === view.id)
-  return ['inbox', 'today', 'upcoming', 'starred', 'completed', 'archived'].indexOf(view.id)
+  return ['inbox', 'today', 'upcoming', 'starred', 'mine', 'shared', 'completed', 'archived'].indexOf(view.id)
 }
 
 export function App() {
@@ -434,7 +434,8 @@ export function App() {
   // ---- What the main column shows -------------------------------------------------
   const { base, open, done, viewTags } = useMemo(() => {
     const q = query.trim()
-    const base = q ? searchTasks(state.tasks, q) : state.tasks.filter((t) => inView(t, view))
+    const visibleTasks = viewOnly ? state.tasks.filter((t) => canSeeTask(t)) : state.tasks
+    const base = q ? searchTasks(visibleTasks, q) : visibleTasks.filter((t) => inView(t, view))
     const usedTags = new Set(base.flatMap((t) => t.tags))
     const keyFor = (t: Task) =>
       view.kind === 'smart' && view.id === 'completed' && t.completedAt ? toKey(new Date(t.completedAt)) : taskScheduleKey(t)
@@ -1500,7 +1501,7 @@ export function App() {
   )
 
   return (
-    <MotionConfig reducedMotion="user" transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}>
+    <MotionConfig reducedMotion="user" transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}>
       <PrefsContext.Provider value={state.prefs}>
         <DragProvider onDrop={onDrop}>
         <div className="relative h-dvh overflow-hidden">
@@ -1856,6 +1857,9 @@ export function App() {
               tags={state.tags}
               fields={state.fields ?? []}
               spaceId={activeSpace?.id ?? null}
+              canEditTask={!viewOnly}
+              canApprove={activeSpace?.role === 'owner' || activeSpace === null}
+              isOwner={activeSpace?.role === 'owner' || activeSpace === null}
               onTeamChange={(taskId, teamId) => void shareTaskToTeam(taskId, teamId)}
               onClose={() => setOpenId(null)}
               onUpdate={(id, patch) => {

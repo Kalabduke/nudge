@@ -192,7 +192,6 @@ function newTaskJson(args: Json, lists: Json[]): TaskLike {
     attachments: [],
     custom: {},
     assignees: cleanNameList(args.assignees) ?? [],
-    votes: [],
     activity: [],
     createdAt: now,
     completedAt: null,

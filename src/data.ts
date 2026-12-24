@@ -16,7 +16,7 @@ export const STORAGE_KEY = 'tasky:v2'
 /** Round-1 key; read once and migrated into STORAGE_KEY. */
 export const LEGACY_STORAGE_KEY = 'tasky:v1'
 
-export type SmartListId = 'inbox' | 'today' | 'upcoming' | 'starred' | 'mine' | 'completed' | 'archived'
+export type SmartListId = 'inbox' | 'today' | 'upcoming' | 'starred' | 'mine' | 'shared' | 'completed' | 'archived'
 
 export type Tone = 'inbox' | 'today' | 'upcoming' | 'starred' | 'teal' | 'rose' | 'green' | 'slate'
 
@@ -77,6 +77,17 @@ export const SMART_LISTS: { id: SmartListId; name: string; tone: Tone; empty: Em
       body: 'Open a task, add your name under Assignees, and it appears here.',
       doneTitle: 'Assigned work all done',
       doneBody: 'Every task assigned to you is finished.',
+    },
+  },
+  {
+    id: 'shared',
+    name: 'Shared with me',
+    tone: 'teal',
+    empty: {
+      title: 'Nothing shared with you',
+      body: 'When someone shares a task with you, it appears here.',
+      doneTitle: 'Shared tasks all done',
+      doneBody: 'Every shared task is finished.',
     },
   },
   {

@@ -6,6 +6,7 @@
 // In the browser and the desktop app a reminder shows while Nudge is open.
 
 import type { Task } from '../app/store'
+import { meName } from '../app/store'
 import { shortLabel } from './dates'
 
 export type PlannedReminder = {
@@ -44,25 +45,34 @@ export function reminderBody(task: Task): string {
 
 /** The soonest reminder still ahead, or null when there is none. */
 export function nextReminderAt(tasks: Task[], now = Date.now()): number | null {
+  const me = meName().toLowerCase()
   let next: number | null = null
   for (const task of tasks) {
-    if (task.done || task.remindAt === null || task.remindAt <= now) continue
-    if (next === null || task.remindAt < next) next = task.remindAt
+    if (task.done) continue
+    const at = task.remindAt ?? task.personalReminders?.[me] ?? null
+    if (at === null || at <= now) continue
+    if (next === null || at < next) next = at
   }
   return next
 }
 
 /** Every open task with a reminder in the future, soonest first. */
 export function planReminders(tasks: Task[], now = new Date()): PlannedReminder[] {
+  const me = meName().toLowerCase()
   return tasks
-    .filter((task) => !task.done && task.remindAt !== null && task.remindAt > now.getTime())
-    .map((task) => ({
-      id: reminderId(task.id),
-      taskId: task.id,
-      title: task.title,
-      body: reminderBody(task),
-      at: new Date(task.remindAt!),
-    }))
+    .map((task) => {
+      if (task.done) return null
+      const at = task.remindAt ?? task.personalReminders?.[me] ?? null
+      if (at === null || at <= now.getTime()) return null
+      return {
+        id: reminderId(task.id),
+        taskId: task.id,
+        title: task.title,
+        body: reminderBody(task),
+        at: new Date(at),
+      }
+    })
+    .filter((r): r is PlannedReminder => r !== null)
     .sort((a, b) => a.at.getTime() - b.at.getTime())
     .slice(0, MAX_REMINDERS)
 }

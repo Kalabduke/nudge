@@ -76,11 +76,9 @@ export function BoardView({ open, sort = 'smart', empty, blockedIds, onToggle, o
                     >
                       {t.title}
                       {blockedIds?.has(t.id) && <span className="ml-1.5 text-[11px] text-muted">(blocked)</span>}
-                      {(t.assignees?.length > 0 || t.votes?.length > 0) && (
+                      {t.assignees?.length > 0 && (
                         <span className="mt-1 block text-[11px] font-normal text-muted">
-                          {t.assignees?.length > 0 && `@${t.assignees.join(', @')}`}
-                          {t.assignees?.length > 0 && t.votes?.length > 0 && ' · '}
-                          {t.votes?.length > 0 && `▲ ${t.votes.length}`}
+                          {`@${t.assignees.join(', @')}`}
                         </span>
                       )}
                     </button>

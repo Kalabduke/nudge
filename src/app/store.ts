@@ -57,6 +57,8 @@ export type Task = {
   repeat: Repeat | null
   /** When to remind, as epoch milliseconds, or null for no reminder. */
   remindAt: number | null
+  /** Per-user reminders: user name -> epoch ms. Used when a non-owner sets a reminder. */
+  personalReminders: Record<string, number>
   /** Manual sort key inside a date group (drag to reorder). */
   order: number
   /** For a completed repeating task: the id of the next occurrence it created. */
@@ -77,10 +79,10 @@ export type Task = {
   teamId: string | null
   /** Names of people assigned to the task. */
   assignees: string[]
-  /** Names of people who voted for the task. */
-  votes: string[]
+  /** Names of people this task is shared with (individual sharing). */
+  sharedWith: string[]
   /** Edits suggested by editors, waiting for the owner's approval. */
-  suggestions: { id: string; author: string; title: string; notes: string; createdAt: number }[]
+  suggestions: { id: string; author: string; title?: string; notes?: string; priority?: number; due?: string | null; repeat?: Repeat | null; teamId?: string | null; assignees?: string[]; sharedWith?: string[]; createdAt: number }[]
   /** Recent changes to the task, newest last. */
   activity: TaskActivity[]
   createdAt: number
@@ -208,6 +210,7 @@ export function newTask(title: string, defaults: Partial<Task> = {}): Task {
     subtasks: [],
     repeat: null,
     remindAt: null,
+    personalReminders: {},
     order: now,
     nextId: null,
     blockedBy: [],
@@ -218,7 +221,7 @@ export function newTask(title: string, defaults: Partial<Task> = {}): Task {
     custom: {},
     teamId: null,
     assignees: [],
-    votes: [],
+    sharedWith: [],
     suggestions: [],
     activity: [],
     createdAt: now,
@@ -271,6 +274,7 @@ function normalizeTask(raw: unknown, i: number): Task | null {
         ? { unit, every: Math.min(365, Math.max(1, Math.round(num(repeat.every, 1)))) }
         : null,
     remindAt: typeof t.remindAt === 'number' && Number.isFinite(t.remindAt) ? t.remindAt : null,
+    personalReminders: t.personalReminders && typeof t.personalReminders === 'object' && !Array.isArray(t.personalReminders) ? (t.personalReminders as Record<string, number>) : {},
     order: num(t.order, createdAt),
     nextId: typeof t.nextId === 'string' ? t.nextId : null,
     blockedBy: Array.isArray(t.blockedBy) ? [...new Set(t.blockedBy.filter((x): x is string => typeof x === 'string'))] : [],
@@ -286,12 +290,12 @@ function normalizeTask(raw: unknown, i: number): Task | null {
     archived: t.archived === true,
     teamId: typeof t.teamId === 'string' && t.teamId ? t.teamId : null,
     assignees: Array.isArray(t.assignees) ? [...new Set(t.assignees.filter((x): x is string => typeof x === 'string').map((x) => x.trim().slice(0, 40)).filter(Boolean))].slice(0, 10) : [],
+    sharedWith: Array.isArray(t.sharedWith) ? [...new Set(t.sharedWith.filter((x): x is string => typeof x === 'string').map((x) => x.trim().slice(0, 40)).filter(Boolean))].slice(0, 50) : [],
     suggestions: Array.isArray(t.suggestions)
       ? t.suggestions
           .filter((x): x is { id: string; author: string; title: string; notes: string; createdAt: number } => !!x && typeof x.id === 'string')
           .slice(0, 20)
       : [],
-    votes: Array.isArray(t.votes) ? [...new Set(t.votes.filter((x): x is string => typeof x === 'string').map((x) => x.trim().slice(0, 40)).filter(Boolean))].slice(0, 100) : [],
     custom: t.custom && typeof t.custom === 'object' && !Array.isArray(t.custom) ? (t.custom as Record<string, CustomValue>) : {},
     activity: Array.isArray(t.activity)
       ? t.activity
@@ -726,6 +730,13 @@ export function meName(): string {
   return currentUserName || 'Me'
 }
 
+/** True when the current user may see this task (assignee/shared rules). */
+export function canSeeTask(task: Task): boolean {
+  const me = meName().toLowerCase()
+  if (task.assignees.length === 0 && task.sharedWith.length === 0) return true
+  return task.assignees.some((a) => a.toLowerCase() === me) || task.sharedWith.some((a) => a.toLowerCase() === me)
+}
+
 /** Does `task` belong in `view`, ignoring completion? */
 export function inView(task: Task, view: View): boolean {
   const isArchiveView = view.kind === 'smart' && view.id === 'archived'
@@ -744,6 +755,8 @@ export function inView(task: Task, view: View): boolean {
       return task.starred
     case 'mine':
       return task.assignees.some((a) => a.toLowerCase() === meName().toLowerCase())
+    case 'shared':
+      return task.sharedWith.some((a) => a.toLowerCase() === meName().toLowerCase())
     case 'completed':
       return task.done
     case 'archived':
@@ -847,6 +860,8 @@ export function dropPatch(task: Task, view: View): Partial<Task> | 'complete' | 
       return task.done ? null : 'complete'
     case 'archived':
       return task.archived ? null : { archived: true }
+    default:
+      return null
   }
 }
 
@@ -942,7 +957,7 @@ export function duplicateTask(task: Task): Partial<Task> {
     custom: { ...task.custom },
     teamId: task.teamId,
     assignees: [...task.assignees],
-    votes: [],
+    sharedWith: [...task.sharedWith],
     suggestions: [],
     archived: false,
   }
