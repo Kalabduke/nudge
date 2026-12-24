@@ -34,7 +34,7 @@ export async function ensureOAuthSchema(db: D1Database): Promise<void> {
   await ensureMcpSchema(db)
   await db.prepare('CREATE TABLE IF NOT EXISTS oauth_clients (client_id TEXT PRIMARY KEY, client_secret TEXT NOT NULL, name TEXT NOT NULL, redirect_uris TEXT NOT NULL, created_at INTEGER NOT NULL)').run()
   await db.prepare('CREATE TABLE IF NOT EXISTS oauth_codes (code TEXT PRIMARY KEY, client_id TEXT NOT NULL, user_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, code_challenge TEXT NOT NULL, code_challenge_method TEXT NOT NULL, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL)').run()
-  await db.prepare('CREATE TABLE IF NOT EXISTS oauth_state (state TEXT PRIMARY KEY, client_id TEXT NOT NULL, code TEXT NOT NULL, code_verifier TEXT NOT NULL, created_at INTEGER NOT NULL)').run()
+  await db.prepare('CREATE TABLE IF NOT EXISTS oauth_state (state TEXT PRIMARY KEY, client_id TEXT NOT NULL, code TEXT NOT NULL, code_verifier TEXT NOT NULL, redirect_uri TEXT NOT NULL DEFAULT \'\', code_challenge TEXT NOT NULL DEFAULT \'\', created_at INTEGER NOT NULL)').run()
 }
 
 export async function createMcpToken(db: D1Database, userId: string, name = 'AI client'): Promise<string> {

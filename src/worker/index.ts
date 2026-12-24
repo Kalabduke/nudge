@@ -215,7 +215,7 @@ function telegramLoginHtml(bot: string | null, state: string, pending: boolean):
   return authRelayShell(body)
 }
 
-function googleLoginHtml(clientId: string | null, state: string, pending: boolean): string {
+function googleLoginHtml(clientId: string | null, state: string, pending: boolean, oauthState: string = ''): string {
   const safeStateJson = JSON.stringify(state).replace(/</g, '\\u003c')
   const safeClientIdJson = JSON.stringify(clientId ?? '').replace(/</g, '\\u003c')
   const body = !clientId
@@ -245,9 +245,12 @@ function googleLoginHtml(clientId: string | null, state: string, pending: boolea
                  }).then(function(res) {
                    if (!res.ok) throw new Error((res.body && res.body.error) || 'Could not sign in.');
                    msg.className = 'note ok';
-                   msg.textContent = 'Signed in! Return to Nudge — you can close this tab.';
+                   msg.textContent = 'Signed in! Redirecting...';
                    var w = document.getElementById('g-btn');
                    if (w) w.style.display = 'none';
+                   if (${JSON.stringify(oauthState)}) {
+                     window.location.href = '/oauth/callback?state=' + encodeURIComponent(${JSON.stringify(oauthState)});
+                   }
                  }).catch(function(err) {
                    msg.className = 'note err';
                    msg.textContent = err && err.message ? err.message : 'Could not sign in.';
@@ -332,6 +335,7 @@ app.get('/api/auth/telegram/login', async (c) => {
 app.get('/api/auth/google/login', async (c) => {
   const clientId = c.env.GOOGLE_CLIENT_ID || null
   const state = c.req.query('state') ?? ''
+  const oauthState = c.req.query('oauth') ?? ''
   let pending = false
   if (clientId && state) {
     try {
@@ -341,7 +345,7 @@ app.get('/api/auth/google/login', async (c) => {
       pending = false
     }
   }
-  return c.html(googleLoginHtml(clientId, state, pending), 200, PRIVATE)
+  return c.html(googleLoginHtml(clientId, state, pending, oauthState), 200, PRIVATE)
 })
 
 app.post('/api/auth/telegram/complete', async (c) => {
@@ -1199,18 +1203,18 @@ app.get('/oauth/authorize', async (c) => {
   if (!client) return c.json({ error: 'invalid_client' }, 400)
   if (!client.redirectUris.includes(redirectUri)) return c.json({ error: 'invalid_redirect_uri' }, 400)
 
-  // Generate PKCE verifier
-  const codeVerifier = randomToken().slice(0, 128)
-  const code = await createOAuthCode(c.env.DB, clientId, '', redirectUri, codeChallenge, codeChallengeMethod)
-  await c.env.DB.prepare('UPDATE oauth_codes SET user_id = ? WHERE code = ?').bind(state, code).run()
-
   // Store state and verifier for callback
+  const codeVerifier = randomToken().slice(0, 128)
   await c.env.DB.prepare('DELETE FROM oauth_state WHERE state = ?').bind(state).run()
-  await c.env.DB.prepare('INSERT INTO oauth_state (state, client_id, code, code_verifier) VALUES (?, ?, ?, ?)').bind(state, clientId, code, codeVerifier).run()
+  await c.env.DB.prepare('INSERT INTO oauth_state (state, client_id, code, code_verifier, redirect_uri, code_challenge) VALUES (?, ?, ?, ?, ?, ?)').bind(state, clientId, '', codeVerifier, redirectUri, codeChallenge).run()
 
   // Start Google sign-in
   const challenge = await startAuthChallenge(c.env.DB, 'google')
-  const loginUrl = `${origin}/api/auth/google/login?state=${challenge.state}`
+  // Store the mapping between Google challenge state and OAuth state
+  await c.env.DB.prepare('UPDATE oauth_state SET code = ? WHERE state = ?').bind(challenge.state, state).run()
+
+  // Redirect to Google login with oauth state param
+  const loginUrl = `${origin}/api/auth/google/login?state=${challenge.state}&oauth=${state}`
 
   // Redirect to Google login, then callback will create code
   return c.redirect(loginUrl, 302)
@@ -1256,6 +1260,91 @@ app.post('/oauth/token', async (c) => {
   } catch {
     return c.json({ error: 'server_error' }, 500)
   }
+})
+
+// OAuth 2.0 Callback endpoint
+app.post('/oauth/callback', async (c) => {
+  try {
+    const body = await c.req.json() as { state?: string; code?: string }
+    const state = typeof body.state === 'string' ? body.state : ''
+    const code = typeof body.code === 'string' ? body.code : ''
+
+    if (!state || !code) {
+      return c.json({ error: 'invalid_request' }, 400)
+    }
+
+    // Exchange code for MCP token
+    const userId = await exchangeOAuthCode(c.env.DB, code, '', '', '')
+    if (!userId) return c.json({ error: 'invalid_grant' }, 400)
+
+    // Create session token
+    const token = await createMcpToken(c.env.DB, userId, 'Gemini OAuth')
+    const expiresAt = Date.now() + 30 * 24 * 60 * 60 * 1000
+
+    return c.json({
+      access_token: token,
+      token_type: 'Bearer',
+      expires_in: 30 * 24 * 60 * 60,
+      expires_at: new Date(expiresAt).toISOString(),
+      scope: 'openid email profile'
+    })
+  } catch {
+    return c.json({ error: 'server_error' }, 500)
+  }
+})
+
+app.get('/oauth/callback', async (c) => {
+  const origin = 'https://tasky-ovgbgk.freebuff.site'
+  const oauthState = c.req.query('state') ?? ''
+  if (!oauthState) return c.json({ error: 'invalid_request' }, 400)
+
+  // Look up OAuth state
+  const row = await c.env.DB.prepare('SELECT client_id, code, code_verifier, redirect_uri, code_challenge FROM oauth_state WHERE state = ?').bind(oauthState).first<{ client_id: string; code: string; code_verifier: string; redirect_uri: string; code_challenge: string }>()
+  if (!row) return c.json({ error: 'invalid_state' }, 400)
+
+  const googleState = row.code
+  if (!googleState) return c.json({ error: 'invalid_state' }, 400)
+
+  // Claim the Google auth challenge to get the user ID
+  let userId: string | null = null
+  try {
+    await ensureSchema(c.env.DB)
+    const result = await claimAuthChallenge(c.env.DB, 'google', googleState, '')
+    if (result !== 'pending' && result && typeof result === 'object' && 'token' in result) {
+      // result has user info
+      const user = (result as { user?: { id?: string } }).user
+      userId = user?.id ?? null
+    }
+  } catch {
+    // Try to get user from the challenge
+  }
+
+  // If we couldn't get userId from claim, try to get it from the challenge directly
+  if (!userId) {
+    try {
+      const challengeRow = await c.env.DB.prepare('SELECT profile_json FROM auth_challenges WHERE state = ?').bind(googleState).first<{ profile_json: string | null }>()
+      if (challengeRow?.profile_json) {
+        const profile = JSON.parse(challengeRow.profile_json)
+        userId = profile?.id ?? profile?.sub ?? null
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  if (!userId) return c.json({ error: 'authentication_failed' }, 400)
+
+  // Create OAuth code with real user ID
+  const code = await createOAuthCode(c.env.DB, row.client_id, userId, row.redirect_uri, row.code_challenge, 'S256')
+
+  // Clean up OAuth state
+  await c.env.DB.prepare('DELETE FROM oauth_state WHERE state = ?').bind(oauthState).run()
+
+  // Redirect to client's redirect_uri with code
+  const redirectUrl = new URL(row.redirect_uri)
+  redirectUrl.searchParams.set('code', code)
+  redirectUrl.searchParams.set('state', oauthState)
+  return c.redirect(redirectUrl.toString(), 302)
 })
 
 app.post('/api/mcp', async (c) => {
